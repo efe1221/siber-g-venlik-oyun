@@ -1,250 +1,184 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowRight, KeyRound, Lock, ShieldCheck, UserPlus } from 'lucide-react';
-import { loginDemoOperator, loginOperator, registerOperator } from '../lib/database';
-import type { OperatorProfile } from '../types/simulator';
+import React, { useRef, useState } from 'react';
+import { Eye, EyeOff, Terminal } from 'lucide-react';
+import { UtopianBinaryBackground } from './UtopianBinaryBackground';
 
 interface AuthScreenProps {
-  onAuthenticated: (profile: OperatorProfile) => void;
+  initialMessage?: string;
+  onLoginOrRegister: (
+    username: string,
+    password: string
+  ) => { ok: boolean; message: string };
 }
 
-const BACKDROP_URL = '/src/assets/images/soc_command_backdrop_1798373056166.jpg';
-
-export function AuthScreen({ onAuthenticated }: AuthScreenProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+export function AuthScreen({
+  initialMessage = '',
+  onLoginOrRegister,
+}: AuthScreenProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    text: string;
+    tone: 'cyan' | 'red' | 'green';
+  }>(
+    initialMessage
+      ? { text: initialMessage, tone: 'cyan' }
+      : { text: '', tone: 'cyan' }
+  );
 
-  useEffect(() => {
-    document.body.dataset.state = 'title';
-  }, []);
+  const userInputRef = useRef<HTMLInputElement | null>(null);
+  const passInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    const result =
-      mode === 'login'
-        ? loginOperator(username, password)
-        : registerOperator(username, password);
-
-    if (!result.ok || !result.profile) {
-      setError(result.error ?? 'Oturum açılamadı.');
+    const res = onLoginOrRegister(username, password);
+    if (!res.ok) {
+      setFeedback({ text: res.message, tone: 'red' });
       return;
     }
-
-    onAuthenticated(result.profile);
-  };
-
-  const handleDemoStart = () => {
-    setError(null);
-    const demo = loginDemoOperator();
-    onAuthenticated(demo);
+    setFeedback({ text: res.message, tone: 'green' });
   };
 
   return (
-    <div className="relative min-h-screen w-full overflow-hidden bg-[#090D16] text-slate-100 flex items-center">
-      {/* Full-bleed atmospheric backdrop with measured dark scrim */}
-      <div className="absolute inset-0 pointer-events-none select-none">
-        {!imgFailed ? (
-          <img
-            src={BACKDROP_URL}
-            alt="Siber güvenlik operasyon merkezi"
-            referrerPolicy="no-referrer"
-            onError={() => setImgFailed(true)}
-            className="h-full w-full object-cover object-center opacity-55"
-          />
-        ) : (
-          <div className="h-full w-full bg-gradient-to-br from-[#090D16] via-[#0F172A] to-[#0B111E]" />
-        )}
-        <div className="absolute inset-0 bg-gradient-to-r from-[#090D16] via-[#090D16]/90 to-[#090D16]/45" />
-      </div>
+    <div className="relative flex min-h-screen w-full items-center justify-center overflow-hidden px-5 py-10 sm:px-8 lg:px-14">
+      <UtopianBinaryBackground intensity="hero" />
 
-      <main className="relative z-10 mx-auto w-full max-w-6xl px-6 py-12 lg:px-12 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-        {/* Left: Emblem & concise overview over calm negative space */}
-        <section className="lg:col-span-6 space-y-6">
-          <div className="inline-flex items-center gap-3.5">
-            <svg
-              viewBox="0 0 44 44"
-              className="h-11 w-11 shrink-0"
-              aria-hidden="true"
-            >
-              <path
-                d="M22 3L38 9.5V21.5C38 31.2 31.1 38.6 22 41C12.9 38.6 6 31.2 6 21.5V9.5L22 3Z"
-                fill="#0F172A"
-                stroke="#38BDF8"
-                strokeWidth="2"
-              />
-              <path
-                d="M15 21L20 26L29.5 16.5"
-                fill="none"
-                stroke="#38BDF8"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <div>
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-50">
-                CYBER SIMULATOR 132
-              </h1>
-              <p className="text-sm text-slate-400">
-                Siber Güvenlik Operasyon ve Terminal Simülasyonu
-              </p>
-            </div>
+      <main className="relative z-10 mx-auto grid w-full max-w-[1180px] grid-cols-1 items-center gap-12 lg:grid-cols-[1.2fr_440px] lg:gap-14">
+        {/* Left Hero Column — exact copy from LoginScene */}
+        <section className="max-w-[600px]">
+          <div className="mb-4 h-[3px] w-14 rounded-full bg-[#41E1FF]" />
+
+          <div className="flex items-center gap-2.5">
+            <Terminal className="h-5 w-5 text-[#41E1FF]" />
+            <p className="text-[20px] font-bold tracking-[0.06em] text-[#41E1FF]">
+              SİBER SİMÜLATÖR
+            </p>
           </div>
-
-          <h2 className="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-50 leading-tight max-w-xl [text-wrap:balance]">
-            Gerçekçi siber olaylara müdahale et, kayıtları analiz et ve ağı savun.
-          </h2>
-
-          <p className="text-base text-slate-300 leading-relaxed max-w-lg">
-            Kendi operatör hesabınla giriş yaparak kaldığın yerden devam et. 20 aşamalı operasyon,
-            canlı komut satırı yan paneli ve rozet sistemiyle savunma reflekslerini geliştir.
+          <p className="mt-1.5 text-sm text-[#B8D0E6]">
+            Siber Güvenlik Operasyon ve Terminal Simülasyonu
           </p>
 
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-slate-400 pt-2">
-            <span className="tabular-nums text-slate-200 font-medium">20 Görev</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-slate-200 font-medium">Canlı Terminal Paneli</span>
-            <span aria-hidden="true">·</span>
-            <span className="tabular-nums text-slate-200 font-medium">12 Operatör Rozeti</span>
-          </div>
+          <h1 className="mt-8 text-3xl font-bold leading-[1.2] tracking-tight text-[#F2F9FF] sm:text-[40px] sm:leading-[1.18]">
+            Komut satırından siber
+            <span className="block text-[#41E1FF]">saldırı ve savunma</span>
+            operasyonlarını yönetin.
+          </h1>
+
+          <p className="mt-6 max-w-[540px] text-[15px] leading-[1.7] text-[#B8D0E6]">
+            Kendi operatör hesabınla giriş yaparak kaldığın yerden devam et.
+            <br />
+            20 seviyelik gerçek komut satırı operasyonları, sanal dosya sistemi
+            <br />
+            ve rozet sistemiyle siber reflekslerini geliştir.
+          </p>
         </section>
 
-        {/* Right: Single-elevation operator auth card */}
-        <section className="lg:col-span-6 lg:pl-8">
-          <div className="w-full max-w-md ml-auto rounded-xl border border-slate-800 bg-[#111827]/95 p-6 sm:p-8 shadow-2xl">
-            <div
-              role="tablist"
-              aria-label="Hesap işlemleri"
-              className="grid grid-cols-2 gap-1 rounded-lg bg-[#090D16] p-1 border border-slate-800/80 mb-6"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'login'}
-                onClick={() => {
-                  setMode('login');
-                  setError(null);
-                }}
-                className={`flex items-center justify-center gap-2 rounded-md py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                  mode === 'login'
-                    ? 'bg-slate-800 text-slate-50'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
+        {/* Right Login Card — matches LoginScene panel styling */}
+        <section className="w-full rounded-xl border border-[#508FB0] bg-[#05162B]/94 p-8 shadow-[0_24px_64px_rgba(0,8,22,0.65)] sm:p-9">
+          <h2 className="text-[26px] font-bold tracking-tight text-[#F2F9FF]">
+            GİRİŞ YAP
+          </h2>
+          <p className="mt-1 text-sm text-[#B8D0E6]">
+            Kişisel operatör hesabına eriş
+          </p>
+
+          <form onSubmit={handleSubmit} className="mt-8 space-y-5" noValidate>
+            <div>
+              <label
+                htmlFor="login-username"
+                className="mb-2 block text-sm font-medium text-[#F2F9FF]"
               >
-                <KeyRound className="h-4 w-4" aria-hidden="true" />
-                Giriş Yap
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'register'}
-                onClick={() => {
-                  setMode('register');
-                  setError(null);
+                Kullanıcı Adı
+              </label>
+              <input
+                ref={userInputRef}
+                id="login-username"
+                type="text"
+                autoComplete="username"
+                maxLength={18}
+                value={username}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  if (feedback.tone === 'red') {
+                    setFeedback({ text: '', tone: 'cyan' });
+                  }
                 }}
-                className={`flex items-center justify-center gap-2 rounded-md py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                  mode === 'register'
-                    ? 'bg-slate-800 text-slate-50'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <UserPlus className="h-4 w-4" aria-hidden="true" />
-                Kayıt Ol
-              </button>
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && username.trim().length > 0 && password.length === 0) {
+                    e.preventDefault();
+                    passInputRef.current?.focus();
+                  }
+                }}
+                placeholder="Örn: analist_01"
+                className="h-11 w-full rounded-md border-2 border-[#3E6C91] bg-[#08141F] px-3.5 text-[15px] text-[#F2F9FF] placeholder-[#6B8AA6] outline-none transition-colors focus:border-[#41E1FF]"
+              />
             </div>
 
-            <form onSubmit={handleSubmit} noValidate className="space-y-4">
-              <div>
-                <label
-                  htmlFor="auth-username"
-                  className="block text-sm font-medium text-slate-300 mb-1.5"
-                >
-                  Kullanıcı Adı
-                </label>
-                <input
-                  id="auth-username"
-                  name="username"
-                  type="text"
-                  autoComplete="username"
-                  placeholder="ör. operator132"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-[#0B111E] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="auth-password"
-                  className="block text-sm font-medium text-slate-300 mb-1.5"
-                >
-                  Şifre
-                </label>
-                <input
-                  id="auth-password"
-                  name="password"
-                  type="password"
-                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                  placeholder="En az 4 karakter"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-[#0B111E] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
-                />
-              </div>
-
-              {error && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-red-500/30 bg-red-950/40 px-3.5 py-2.5 text-sm text-red-200"
-                >
-                  {error}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                className="w-full flex items-center justify-center gap-2 rounded-lg bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-sky-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 focus-visible:ring-offset-2 focus-visible:ring-offset-[#111827] transition-colors"
+            <div>
+              <label
+                htmlFor="login-password"
+                className="mb-2 block text-sm font-medium text-[#F2F9FF]"
               >
-                {mode === 'login' ? (
-                  <>
-                    <Lock className="h-4 w-4" aria-hidden="true" />
-                    Oturumu Aç
-                  </>
-                ) : (
-                  <>
-                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                    Operatör Hesabı Oluştur
-                  </>
-                )}
-              </button>
-            </form>
-
-            <div className="my-6 flex items-center gap-3">
-              <div className="h-px flex-1 bg-slate-800" />
-              <span className="text-xs text-slate-500">veya</span>
-              <div className="h-px flex-1 bg-slate-800" />
+                Şifre
+              </label>
+              <div className="relative">
+                <input
+                  ref={passInputRef}
+                  id="login-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  maxLength={18}
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (feedback.tone === 'red') {
+                      setFeedback({ text: '', tone: 'cyan' });
+                    }
+                  }}
+                  placeholder="En az 3 karakter"
+                  className="h-11 w-full rounded-md border-2 border-[#3E6C91] bg-[#08141F] pl-3.5 pr-11 text-[15px] text-[#F2F9FF] placeholder-[#6B8AA6] outline-none transition-colors focus:border-[#41E1FF]"
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? 'Şifreyi gizle' : 'Şifreyi göster'}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#B8D0E6] transition-colors hover:text-[#41E1FF]"
+                >
+                  {showPassword ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
             </div>
 
             <button
-              type="button"
-              data-start="true"
-              onClick={handleDemoStart}
-              className="w-full flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#0B111E] px-4 py-2.5 text-sm font-medium text-slate-200 hover:border-sky-500/50 hover:text-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 transition-colors"
+              type="submit"
+              className="mt-2 h-12 w-full rounded-md bg-[#41E1FF] text-[18px] font-bold tracking-[0.04em] text-[#02141E] transition-colors hover:bg-[#2FACDE] focus:outline-none focus:ring-2 focus:ring-[#41E1FF]/50"
             >
-              <span>Demo Operatör ile Hızlı Başla</span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              OTURUMU AÇ
             </button>
+          </form>
 
-            <p className="mt-4 text-xs text-slate-400 text-center">
-              Demo giriş bilgileri:{' '}
-              <span className="font-mono text-slate-300">operator132</span> /{' '}
-              <span className="font-mono text-slate-300">siber132</span> · Tüm ilerleme bu
-              tarayıcıda yerel olarak saklanır.
+          <p className="mt-4 text-center text-xs text-[#8BA9C4]">
+            Yeni bir kullanıcı adı girersen hesabın otomatik oluşturulur.
+          </p>
+
+          {feedback.text && (
+            <p
+              role={feedback.tone === 'red' ? 'alert' : 'status'}
+              className={`mt-4 text-center text-sm font-medium ${
+                feedback.tone === 'red'
+                  ? 'text-[#FF6987]'
+                  : feedback.tone === 'green'
+                    ? 'text-[#50FFBE]'
+                    : 'text-[#41E1FF]'
+              }`}
+            >
+              {feedback.text}
             </p>
-          </div>
+          )}
         </section>
       </main>
     </div>

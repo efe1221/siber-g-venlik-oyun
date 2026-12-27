@@ -1,109 +1,89 @@
-import type { BadgeDefinition, RankTier } from '../types/simulator';
+import {
+  type AchievementDefinition,
+  LEVEL_THRESHOLDS,
+  LEVEL_TITLES,
+  type PlayerSnapshot,
+} from '../types/simulator';
 
-export const RANK_TIERS: RankTier[] = [
-  { level: 1, title: 'Stajyer Analist', minXp: 0 },
-  { level: 2, title: 'Ağ Gözlemcisi', minXp: 300 },
-  { level: 3, title: 'SOC Müdahale Uzmanı', minXp: 800 },
-  { level: 4, title: 'Kıdemli Tehdit Avcısı', minXp: 1500 },
-  { level: 5, title: 'Siber Savunma Lideri', minXp: 2400 },
-  { level: 6, title: 'Baş Siber Mimar', minXp: 3500 },
+export const ACHIEVEMENTS: AchievementDefinition[] = [
+  {
+    achievementId: 'ACH_01',
+    name: 'İlk Operasyon',
+    description: 'M01 SOC Terminaline Giriş görevini tamamla.',
+    check: (p) => p.completedMissions.includes('M01'),
+  },
+  {
+    achievementId: 'ACH_02',
+    name: 'Gizli Dosya Avcısı',
+    description: 'M02 Gizli Yapılandırma Dosyası görevini çöz.',
+    check: (p) => p.completedMissions.includes('M02'),
+  },
+  {
+    achievementId: 'ACH_03',
+    name: 'Tehdit Avcısı',
+    description: 'En az 5 siber güvenlik görevini başarıyla tamamla.',
+    check: (p) => p.completedMissions.length >= 5,
+  },
+  {
+    achievementId: 'ACH_04',
+    name: 'Güvenlik Duvarı Kalkanı',
+    description: 'M07 Brute-Force Saldırısını Engelleme görevini tamamla.',
+    check: (p) => p.completedMissions.includes('M07'),
+  },
+  {
+    achievementId: 'ACH_05',
+    name: 'Temel Eğitim Sertifikası',
+    description: 'İlk 10 temel görevin tamamını bitir.',
+    check: (p) => p.completedMissions.length >= 10,
+  },
+  {
+    achievementId: 'ACH_06',
+    name: 'Boru Hattı Ustası',
+    description: 'M11 Log Havuzunda Saldırgan Avı görevini çöz.',
+    check: (p) => p.completedMissions.includes('M11'),
+  },
+  {
+    achievementId: 'ACH_07',
+    name: 'Adli Zaman Çizelgesi Uzmanı',
+    description: 'M15 Adli Zaman Çizelgesi Analizini tamamla.',
+    check: (p) => p.completedMissions.includes('M15'),
+  },
+  {
+    achievementId: 'ACH_08',
+    name: 'Kill-Chain Kırıcı',
+    description: 'M20 Tam Kill-Chain Operasyonunu tamamla.',
+    check: (p) => p.completedMissions.includes('M20'),
+  },
 ];
 
-export const BADGE_DEFINITIONS: BadgeDefinition[] = [
-  {
-    id: 'ilk_mudahale',
-    name: 'İlk Müdahale',
-    description: 'İlk siber güvenlik operasyonunu başarıyla tamamladın.',
-    criteriaText: '1 görev tamamla',
-    category: 'Başlangıç',
-    iconName: 'shield',
-  },
-  {
-    id: 'terminal_ciragi',
-    name: 'Terminal Çırağı',
-    description: 'Komut satırını aktif inceleme aracı olarak kullandın.',
-    criteriaText: 'Terminalde 5 komut çalıştır',
-    category: 'Terminal',
-    iconName: 'terminal',
-  },
-  {
-    id: 'terminal_ustasi',
-    name: 'Terminal Ustası',
-    description: 'Farklı keşif ve savunma komutlarına hakimiyet kazandın.',
-    criteriaText: 'En az 6 farklı komut türü kullan ve toplam 20 komut çalıştır',
-    category: 'Terminal',
-    iconName: 'cpu',
-  },
-  {
-    id: 'sifir_hata',
-    name: 'Sıfır Hata',
-    description: 'Bir görevi hiç yanlış müdahale yapmadan tamamladın.',
-    criteriaText: '1 görevi hatasız bitir',
-    category: 'Savunma',
-    iconName: 'target',
-  },
-  {
-    id: 'kusursuz_seri',
-    name: 'Kusursuz Seri',
-    description: 'Birden fazla operasyonda eksiksiz karar alma doğruluğu gösterdin.',
-    criteriaText: '5 görevi hatasız bitir',
-    category: 'Ustalık',
-    iconName: 'flame',
-  },
-  {
-    id: 'ag_kalkani',
-    name: 'Ağ Kalkanı',
-    description: 'Tüm Ağ Güvenliği senaryolarında saldırı vektörlerini kapattın.',
-    criteriaText: '5 Ağ Güvenliği görevini tamamla',
-    category: 'Savunma',
-    iconName: 'radar',
-  },
-  {
-    id: 'iz_surucu',
-    name: 'İz Sürücü',
-    description: 'Sistem ve ağ kayıtlarındaki gizli saldırı izlerini açığa çıkardın.',
-    criteriaText: '5 Kayıt Analizi görevini tamamla',
-    category: 'Savunma',
-    iconName: 'file-search',
-  },
-  {
-    id: 'kod_muhafizi',
-    name: 'Kod Muhafızı',
-    description: 'Web ve veritabanı zafiyetlerini kaynak seviyesinde engelledin.',
-    criteriaText: '5 Uygulama Güvenliği görevini tamamla',
-    category: 'Savunma',
-    iconName: 'lock',
-  },
-  {
-    id: 'kriz_yoneticisi',
-    name: 'Kriz Yöneticisi',
-    description: 'Kritik olay müdahalesi operasyonlarında sistem sürekliliğini korudun.',
-    criteriaText: '5 Olay Müdahalesi görevini tamamla',
-    category: 'Ustalık',
-    iconName: 'zap',
-  },
-  {
-    id: 'yari_yol',
-    name: 'Saha Kıdemlisi',
-    description: 'Simülasyon müfredatının yarısını tamamladın.',
-    criteriaText: '10 görev tamamla',
-    category: 'Başlangıç',
-    iconName: 'award',
-  },
-  {
-    id: 'siber_dedektif',
-    name: 'Tam Kapsamlı Analiz',
-    description: 'En az 3 görevde tüm terminal hedeflerini eksiksiz doğruladın.',
-    criteriaText: '3 görevde tüm terminal hedeflerini tamamla',
-    category: 'Terminal',
-    iconName: 'check-circle',
-  },
-  {
-    id: 'tam_yetki',
-    name: 'Tam Yetki 132',
-    description: 'CYBER SIMULATOR 132 içindeki 20 görevin tamamını başarıyla bitirdin.',
-    criteriaText: '20 görevin tamamını bitir',
-    category: 'Ustalık',
-    iconName: 'crown',
-  },
-];
+export function computeLevel(experience: number): number {
+  let calculated = 1;
+  const levels = Object.keys(LEVEL_THRESHOLDS)
+    .map(Number)
+    .sort((a, b) => a - b);
+  for (const lvl of levels) {
+    if (experience >= LEVEL_THRESHOLDS[lvl]) {
+      calculated = lvl;
+    }
+  }
+  return calculated;
+}
+
+export function getRankTitle(level: number): string {
+  return LEVEL_TITLES[level] ?? 'Baş Analist';
+}
+
+export function getXpToNextLevel(level: number, experience: number): number {
+  const maxLevel = Math.max(...Object.keys(LEVEL_THRESHOLDS).map(Number));
+  if (level >= maxLevel) return 0;
+  return Math.max(0, (LEVEL_THRESHOLDS[level + 1] ?? experience) - experience);
+}
+
+export function evaluateAchievements(
+  player: PlayerSnapshot
+): AchievementDefinition[] {
+  const already = new Set(player.achievements);
+  return ACHIEVEMENTS.filter(
+    (ach) => !already.has(ach.name) && ach.check(player)
+  );
+}

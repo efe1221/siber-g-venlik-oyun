@@ -1,258 +1,292 @@
-import { MISSIONS } from '../data/missions';
-import type { OperatorProfile } from '../types/simulator';
+import {
+  computeLevel,
+  evaluateAchievements,
+  getRankTitle,
+  getXpToNextLevel,
+} from '../data/badges';
+import { getMissionById } from '../data/missions';
+import {
+  type PlayerRecord,
+  type PlayerSettings,
+  type PlayerSnapshot,
+  SOC_CONSTANTS,
+} from '../types/simulator';
+import { sha256Hex } from './gameLogic';
 
-const DB_STORAGE_KEY = 'cyber_simulator_132_operators_v1';
-const SESSION_STORAGE_KEY = 'cyber_simulator_132_active_user_v1';
+const PLAYERS_KEY = 'cyber_sim_soc_players_v2';
+const ACTIVE_SESSION_KEY = 'cyber_sim_soc_session_v2';
 
-export interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
+type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
-export interface AuthResult {
-  ok: boolean;
-  error?: string;
-  profile?: OperatorProfile;
-}
-
-/** Deterministic salted hash for local operator profile authentication */
-export function hashPassword(username: string, password: string): string {
-  const normalized = `${username.trim().toLowerCase()}::CS132::${password}`;
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  for (let i = 0; i < normalized.length; i++) {
-    const ch = normalized.charCodeAt(i);
-    h1 ^= ch;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= ch + ((i + 1) * 31);
-    h2 = Math.imul(h2, 0x85ebca6b);
-  }
-  return `cs132_${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
-}
-
-export function createDemoOperator(nowIso: string = new Date().toISOString()): OperatorProfile {
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
   return {
-    username: 'operator132',
-    passwordHash: hashPassword('operator132', 'siber132'),
-    createdAt: nowIso,
-    lastLoginAt: nowIso,
-    xp: 285,
-    completedMissions: {
-      1: {
-        missionId: 1,
-        completedAt: nowIso,
-        score: 100,
-        xpEarned: 150,
-        mistakes: 0,
-        commandsUsed: 4,
-      },
-      2: {
-        missionId: 2,
-        completedAt: nowIso,
-        score: 85,
-        xpEarned: 136,
-        mistakes: 1,
-        commandsUsed: 5,
-      },
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      map.set(key, value);
     },
-    unlockedBadges: {
-      ilk_mudahale: nowIso,
-      sifir_hata: nowIso,
-      terminal_ciragi: nowIso,
+    removeItem: (key) => {
+      map.delete(key);
     },
-    totalCommandsRun: 7,
-    terminalCommandsUsed: ['ls', 'scan', 'cat', 'firewall', 'whois'],
-    perfectMissions: 1,
-    activeMissionId: 3,
   };
 }
 
-function getDefaultStorage(): StorageLike | null {
-  if (typeof window !== 'undefined' && window.localStorage) {
-    return window.localStorage;
-  }
-  return null;
-}
+let fallbackStorage: StorageLike | null = null;
 
-export function loadAllOperators(storage: StorageLike | null = getDefaultStorage()): Record<string, OperatorProfile> {
-  if (!storage) {
-    const demo = createDemoOperator();
-    return { [demo.username]: demo };
-  }
-
+function getStorage(customStorage?: StorageLike): StorageLike {
+  if (customStorage) return customStorage;
   try {
-    const raw = storage.getItem(DB_STORAGE_KEY);
-    if (!raw) {
-      const demo = createDemoOperator();
-      const seeded = { [demo.username]: demo };
-      storage.setItem(DB_STORAGE_KEY, JSON.stringify(seeded));
-      return seeded;
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
     }
-    const parsed = JSON.parse(raw) as Record<string, OperatorProfile>;
-    if (!parsed || typeof parsed !== 'object') {
-      const demo = createDemoOperator();
-      return { [demo.username]: demo };
-    }
-    return parsed;
   } catch {
-    const demo = createDemoOperator();
-    return { [demo.username]: demo };
+    // ignore storage access errors
   }
+  if (!fallbackStorage) {
+    fallbackStorage = createMemoryStorage();
+  }
+  return fallbackStorage;
 }
 
-export function saveAllOperators(
-  operators: Record<string, OperatorProfile>,
-  storage: StorageLike | null = getDefaultStorage()
-): void {
-  if (!storage) return;
+function readPlayers(storage: StorageLike): PlayerRecord[] {
   try {
-    storage.setItem(DB_STORAGE_KEY, JSON.stringify(operators));
+    const raw = storage.getItem(PLAYERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PlayerRecord[]) : [];
   } catch {
-    // Ignore storage quota issues cleanly
+    return [];
   }
 }
 
-export function registerOperator(
-  usernameInput: string,
-  passwordInput: string,
-  storage: StorageLike | null = getDefaultStorage()
-): AuthResult {
-  const username = usernameInput.trim().toLowerCase();
-  const password = passwordInput.trim();
+function writePlayers(storage: StorageLike, players: PlayerRecord[]): void {
+  storage.setItem(PLAYERS_KEY, JSON.stringify(players));
+}
 
-  if (username.length < 3 || username.length > 24) {
-    return { ok: false, error: 'Kullanıcı adı 3 ile 24 karakter arasında olmalıdır.' };
+function hashPassword(password: string, salt: string): string {
+  return `sha256$${salt}$${sha256Hex(`${salt}:${password}`)}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'sha256') return false;
+  const candidate = hashPassword(password, parts[1]);
+  return candidate === storedHash;
+}
+
+function generateSalt(): string {
+  const rand = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return sha256Hex(rand).slice(0, 16);
+}
+
+export function toPlayerSnapshot(record: PlayerRecord): PlayerSnapshot {
+  const level = computeLevel(record.experience);
+  const inventory: string[] = [];
+  for (const missionId of record.completedMissions) {
+    const mission = getMissionById(missionId);
+    if (mission?.rewardItem && !inventory.includes(mission.rewardItem)) {
+      inventory.push(mission.rewardItem);
+    }
   }
-  if (!/^[a-z0-9_.-]+$/.test(username)) {
+
+  const baseSnapshot: PlayerSnapshot = {
+    playerId: record.id,
+    username: record.username,
+    level,
+    rank: getRankTitle(level),
+    experience: record.experience,
+    xpToNextLevel: getXpToNextLevel(level, record.experience),
+    score: record.score,
+    completedMissions: [...record.completedMissions],
+    inventory,
+    achievements: [...record.achievements],
+    commandLogCount: record.commandLogCount ?? 0,
+    unlockedOrder: Math.min(
+      SOC_CONSTANTS.TOTAL_MISSIONS,
+      record.completedMissions.length + 1
+    ),
+    settings: {
+      soundEnabled: record.settings?.soundEnabled ?? true,
+      trackIndex: record.settings?.trackIndex ?? 0,
+    },
+  };
+
+  return baseSnapshot;
+}
+
+export function loginOrRegister(
+  username: string,
+  password: string,
+  customStorage?: StorageLike
+): { ok: boolean; message: string; player: PlayerSnapshot | null } {
+  const cleanUser = username.trim();
+  if (cleanUser.length < 3 || password.length < 3) {
     return {
       ok: false,
-      error: 'Kullanıcı adı yalnızca harf, rakam ve (_ . -) karakterlerini içerebilir.',
+      message: 'Kullanıcı adı ve şifre en az 3 karakter olmalıdır.',
+      player: null,
     };
   }
-  if (password.length < 4) {
-    return { ok: false, error: 'Şifre en az 4 karakter olmalıdır.' };
-  }
 
-  const operators = loadAllOperators(storage);
-  if (operators[username]) {
-    return { ok: false, error: 'Bu kullanıcı adı zaten kayıtlı. Giriş yapmayı deneyin.' };
-  }
+  const storage = getStorage(customStorage);
+  const players = readPlayers(storage);
+  const existing = players.find(
+    (p) => p.username.toLowerCase() === cleanUser.toLowerCase()
+  );
 
-  const nowIso = new Date().toISOString();
-  const profile: OperatorProfile = {
-    username,
-    passwordHash: hashPassword(username, password),
-    createdAt: nowIso,
-    lastLoginAt: nowIso,
-    xp: 0,
-    completedMissions: {},
-    unlockedBadges: {},
-    totalCommandsRun: 0,
-    terminalCommandsUsed: [],
-    perfectMissions: 0,
-    activeMissionId: MISSIONS[0].id,
-  };
-
-  operators[username] = profile;
-  saveAllOperators(operators, storage);
-  if (storage) {
-    storage.setItem(SESSION_STORAGE_KEY, username);
-  }
-  return { ok: true, profile };
-}
-
-export function loginOperator(
-  usernameInput: string,
-  passwordInput: string,
-  storage: StorageLike | null = getDefaultStorage()
-): AuthResult {
-  const username = usernameInput.trim().toLowerCase();
-  const password = passwordInput.trim();
-
-  if (!username || !password) {
-    return { ok: false, error: 'Lütfen kullanıcı adı ve şifrenizi girin.' };
-  }
-
-  const operators = loadAllOperators(storage);
-  const existing = operators[username];
   if (!existing) {
-    return { ok: false, error: 'Kayıtlı kullanıcı bulunamadı. Yeni hesap oluşturabilirsiniz.' };
+    const record: PlayerRecord = {
+      id: `plr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      username: cleanUser,
+      passwordHash: hashPassword(password, generateSalt()),
+      level: 1,
+      experience: 0,
+      score: 0,
+      completedMissions: [],
+      achievements: [],
+      commandLogCount: 0,
+      settings: { soundEnabled: true, trackIndex: 0 },
+    };
+    players.push(record);
+    writePlayers(storage, players);
+    storage.setItem(ACTIVE_SESSION_KEY, record.id);
+    return {
+      ok: true,
+      message: 'Yeni analist hesabı oluşturuldu.',
+      player: toPlayerSnapshot(record),
+    };
   }
 
-  const candidateHash = hashPassword(username, password);
-  if (existing.passwordHash !== candidateHash) {
-    return { ok: false, error: 'Şifre hatalı. Lütfen tekrar deneyin.' };
+  if (!verifyPassword(password, existing.passwordHash)) {
+    return {
+      ok: false,
+      message: 'Hatalı parola! Lütfen tekrar deneyin.',
+      player: null,
+    };
   }
 
-  const updated: OperatorProfile = {
-    ...existing,
-    lastLoginAt: new Date().toISOString(),
+  // Sync any newly eligible achievements on login
+  const snap = toPlayerSnapshot(existing);
+  const newlyUnlocked = evaluateAchievements(snap);
+  if (newlyUnlocked.length > 0) {
+    existing.achievements = [
+      ...existing.achievements,
+      ...newlyUnlocked.map((a) => a.name),
+    ];
+    writePlayers(storage, players);
+  }
+
+  storage.setItem(ACTIVE_SESSION_KEY, existing.id);
+  return {
+    ok: true,
+    message: 'Giriş başarılı!',
+    player: toPlayerSnapshot(existing),
   };
-  operators[username] = updated;
-  saveAllOperators(operators, storage);
-  if (storage) {
-    storage.setItem(SESSION_STORAGE_KEY, username);
+}
+
+export function loadActiveSession(
+  customStorage?: StorageLike
+): PlayerSnapshot | null {
+  const storage = getStorage(customStorage);
+  const activeId = storage.getItem(ACTIVE_SESSION_KEY);
+  if (!activeId) return null;
+  const players = readPlayers(storage);
+  const found = players.find((p) => p.id === activeId);
+  return found ? toPlayerSnapshot(found) : null;
+}
+
+export function logoutSession(customStorage?: StorageLike): void {
+  const storage = getStorage(customStorage);
+  storage.removeItem(ACTIVE_SESSION_KEY);
+}
+
+export function incrementCommandCount(
+  playerId: string,
+  customStorage?: StorageLike
+): PlayerSnapshot | null {
+  const storage = getStorage(customStorage);
+  const players = readPlayers(storage);
+  const found = players.find((p) => p.id === playerId);
+  if (!found) return null;
+  found.commandLogCount = (found.commandLogCount ?? 0) + 1;
+  writePlayers(storage, players);
+  return toPlayerSnapshot(found);
+}
+
+export function saveMissionProgress(
+  playerId: string,
+  missionId: string,
+  xpReward: number,
+  scoreReward: number,
+  customStorage?: StorageLike
+): {
+  player: PlayerSnapshot | null;
+  alreadyCompleted: boolean;
+  leveledUp: boolean;
+  unlockedAchievements: Array<{ name: string; description: string }>;
+} {
+  const storage = getStorage(customStorage);
+  const players = readPlayers(storage);
+  const found = players.find((p) => p.id === playerId);
+  if (!found) {
+    return {
+      player: null,
+      alreadyCompleted: false,
+      leveledUp: false,
+      unlockedAchievements: [],
+    };
   }
 
-  return { ok: true, profile: updated };
-}
-
-export function loginDemoOperator(
-  storage: StorageLike | null = getDefaultStorage()
-): OperatorProfile {
-  const operators = loadAllOperators(storage);
-  const demo = operators['operator132'] ?? createDemoOperator();
-  const updated: OperatorProfile = {
-    ...demo,
-    lastLoginAt: new Date().toISOString(),
-  };
-  operators[updated.username] = updated;
-  saveAllOperators(operators, storage);
-  if (storage) {
-    storage.setItem(SESSION_STORAGE_KEY, updated.username);
+  if (found.completedMissions.includes(missionId)) {
+    return {
+      player: toPlayerSnapshot(found),
+      alreadyCompleted: true,
+      leveledUp: false,
+      unlockedAchievements: [],
+    };
   }
-  return updated;
-}
 
-export function restoreActiveSession(
-  storage: StorageLike | null = getDefaultStorage()
-): OperatorProfile | null {
-  if (!storage) return null;
-  const activeUsername = storage.getItem(SESSION_STORAGE_KEY);
-  if (!activeUsername) return null;
-  const operators = loadAllOperators(storage);
-  return operators[activeUsername] ?? null;
-}
+  const oldLevel = computeLevel(found.experience);
+  found.completedMissions.push(missionId);
+  found.experience += Math.max(0, xpReward);
+  found.score += Math.max(0, scoreReward);
+  found.level = computeLevel(found.experience);
+  const leveledUp = found.level > oldLevel;
 
-export function saveOperatorProfile(
-  profile: OperatorProfile,
-  storage: StorageLike | null = getDefaultStorage()
-): void {
-  const operators = loadAllOperators(storage);
-  operators[profile.username] = profile;
-  saveAllOperators(operators, storage);
-}
+  const snap = toPlayerSnapshot(found);
+  const newAchievements = evaluateAchievements(snap);
+  if (newAchievements.length > 0) {
+    found.achievements = [
+      ...found.achievements,
+      ...newAchievements.map((a) => a.name),
+    ];
+  }
 
-export function logoutOperator(storage: StorageLike | null = getDefaultStorage()): void {
-  if (!storage) return;
-  storage.removeItem(SESSION_STORAGE_KEY);
-}
-
-export function resetOperatorProgress(
-  profile: OperatorProfile,
-  storage: StorageLike | null = getDefaultStorage()
-): OperatorProfile {
-  const reset: OperatorProfile = {
-    ...profile,
-    xp: 0,
-    completedMissions: {},
-    unlockedBadges: {},
-    totalCommandsRun: 0,
-    terminalCommandsUsed: [],
-    perfectMissions: 0,
-    activeMissionId: MISSIONS[0].id,
+  writePlayers(storage, players);
+  return {
+    player: toPlayerSnapshot(found),
+    alreadyCompleted: false,
+    leveledUp,
+    unlockedAchievements: newAchievements.map((a) => ({
+      name: a.name,
+      description: a.description,
+    })),
   };
-  saveOperatorProfile(reset, storage);
-  return reset;
+}
+
+export function savePlayerSettings(
+  playerId: string,
+  settings: PlayerSettings,
+  customStorage?: StorageLike
+): PlayerSnapshot | null {
+  const storage = getStorage(customStorage);
+  const players = readPlayers(storage);
+  const found = players.find((p) => p.id === playerId);
+  if (!found) return null;
+  found.settings = {
+    soundEnabled: settings.soundEnabled,
+    trackIndex: Math.max(0, settings.trackIndex % SOC_CONSTANTS.TRACK_LABELS.length),
+  };
+  writePlayers(storage, players);
+  return toPlayerSnapshot(found);
 }

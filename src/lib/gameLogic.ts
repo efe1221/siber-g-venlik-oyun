@@ -1,867 +1,1008 @@
-import { BADGE_DEFINITIONS, RANK_TIERS } from '../data/badges';
-import { MISSIONS } from '../data/missions';
-import type {
-  Mission,
-  MissionCategory,
-  MissionRecord,
-  OperatorProfile,
-  RankTier,
-  TerminalCommandResult,
-  TerminalLine,
+import {
+  type MissionRuntimeContext,
+  type PlayerSnapshot,
+  SOC_CONSTANTS,
+  type SocMission,
+  type VfsNode,
+  type VirtualFileSystemLike,
 } from '../types/simulator';
 
-export const CLI_COMMANDS = [
+function deepClone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/**
+ * Pure synchronous SHA-256 (FIPS 180-4) for browser & Node compatibility.
+ */
+export function sha256Hex(input: string): string {
+  const utf8Bytes = new TextEncoder().encode(input);
+  const K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
+    0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+    0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+    0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const bitLen = utf8Bytes.length * 8;
+  const paddedLen = Math.ceil((utf8Bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(utf8Bytes);
+  padded[utf8Bytes.length] = 0x80;
+
+  const view = new DataView(padded.buffer);
+  const highBits = Math.floor(bitLen / 0x100000000);
+  const lowBits = bitLen >>> 0;
+  view.setUint32(paddedLen - 8, highBits, false);
+  view.setUint32(paddedLen - 4, lowBits, false);
+
+  const rotr = (n: number, x: number) => (x >>> n) | (x << (32 - n));
+  const w = new Uint32Array(64);
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(7, w[i - 15]) ^ rotr(18, w[i - 15]) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(17, w[i - 2]) ^ rotr(19, w[i - 2]) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+      const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((val) => val.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+export class VirtualFileSystem implements VirtualFileSystemLike {
+  private readonly root: { '/': { [name: string]: VfsNode } };
+  private path: string[];
+
+  constructor(
+    fileTree: { '/': { [name: string]: VfsNode } },
+    startPath: string[] = []
+  ) {
+    this.root = fileTree;
+    this.path = [...startPath];
+  }
+
+  get pwd(): string {
+    return '/' + this.path.join('/');
+  }
+
+  private resolveNode(pathList: string[]): VfsNode | undefined {
+    let node: VfsNode = this.root['/'] ?? {};
+    for (const part of pathList) {
+      if (node && typeof node === 'object' && part in node) {
+        node = node[part];
+      } else {
+        return undefined;
+      }
+    }
+    return node;
+  }
+
+  private normalize(target: string): string[] {
+    const base = target.startsWith('/') ? [] : [...this.path];
+    for (const part of target.split('/')) {
+      if (part === '' || part === '.') continue;
+      if (part === '..') {
+        if (base.length > 0) base.pop();
+      } else {
+        base.push(part);
+      }
+    }
+    return base;
+  }
+
+  absolutePath(target: string): string {
+    return '/' + this.normalize(target).join('/');
+  }
+
+  listDir(showHidden = false, target: string | null = null): string[] | null {
+    const path = target ? this.normalize(target) : this.path;
+    const node = this.resolveNode(path);
+    if (!node || typeof node !== 'object') return null;
+
+    const result: string[] = [];
+    for (const [name, val] of Object.entries(node)) {
+      if (!showHidden && name.startsWith('.')) continue;
+      result.push(name + (typeof val === 'object' && val !== null ? '/' : ''));
+    }
+    return result.sort();
+  }
+
+  changeDir(target: string): [boolean, string] {
+    if (!target || target === '/') {
+      this.path = [];
+      return [true, this.pwd];
+    }
+    const candidate = this.normalize(target);
+    const node = this.resolveNode(candidate);
+    if (node && typeof node === 'object') {
+      this.path = candidate;
+      return [true, this.pwd];
+    }
+    return [false, `cd: ${target}: Böyle bir dizin bulunamadı.`];
+  }
+
+  readFile(filename: string): [boolean, string] {
+    const path = this.normalize(filename);
+    if (path.length === 0) {
+      return [false, `cat: ${filename}: Bu bir dizindir, dosya değil.`];
+    }
+    const parent = this.resolveNode(path.slice(0, -1));
+    const name = path[path.length - 1];
+    if (parent && typeof parent === 'object' && name in parent) {
+      const target = parent[name];
+      if (typeof target === 'string') {
+        return [true, target];
+      }
+      return [false, `cat: ${filename}: Bu bir dizindir, dosya değil.`];
+    }
+    return [false, `cat: ${filename}: Dosya bulunamadı.`];
+  }
+
+  removeFile(filename: string): boolean {
+    const path = this.normalize(filename);
+    if (path.length === 0) return false;
+    const parent = this.resolveNode(path.slice(0, -1));
+    const name = path[path.length - 1];
+    if (parent && typeof parent === 'object' && typeof parent[name] === 'string') {
+      delete parent[name];
+      return true;
+    }
+    return false;
+  }
+
+  find(pattern: string, target: string | null = null): string[] {
+    const start = target ? this.normalize(target) : [...this.path];
+    const rootNode = this.resolveNode(start);
+    if (!rootNode || typeof rootNode !== 'object') return [];
+
+    const results: string[] = [];
+    const lower = pattern.toLowerCase();
+
+    const walk = (node: { [name: string]: VfsNode }, prefix: string[]) => {
+      for (const name of Object.keys(node).sort()) {
+        const full = [...prefix, name];
+        if (name.toLowerCase().includes(lower)) {
+          results.push('/' + full.join('/'));
+        }
+        const child = node[name];
+        if (child && typeof child === 'object') {
+          walk(child, full);
+        }
+      }
+    };
+
+    walk(rootNode, start);
+    return results;
+  }
+
+  listEntriesForAutocomplete(prefix = ''): string[] {
+    const entries = this.listDir(true) ?? [];
+    if (!prefix) return entries;
+    return entries.filter((e) => e.toLowerCase().startsWith(prefix.toLowerCase()));
+  }
+}
+
+export function isValidIpv4(value: string): boolean {
+  const parts = value.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^\d+$/.test(part)) return false;
+    const num = Number(part);
+    return num >= 0 && num <= 255 && String(num) === part;
+  });
+}
+
+function rot13(text: string): string {
+  return text.replace(/[a-zA-Z]/g, (char) => {
+    const base = char <= 'Z' ? 65 : 97;
+    return String.fromCharCode(((char.charCodeAt(0) - base + 13) % 26) + base);
+  });
+}
+
+function decodeBase64Strict(raw: string): string | null {
+  const cleaned = raw.trim();
+  if (!cleaned || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned) || cleaned.length % 4 !== 0) {
+    return null;
+  }
+  try {
+    const binary = atob(cleaned);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function decodeHexStrict(raw: string): string | null {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!cleaned || cleaned.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(cleaned)) {
+    return null;
+  }
+  try {
+    const bytes = new Uint8Array(cleaned.length / 2);
+    for (let i = 0; i < cleaned.length; i += 2) {
+      bytes[i / 2] = parseInt(cleaned.slice(i, i + 2), 16);
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+function tokenizeSegment(segment: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  let escape = false;
+
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (escape) {
+      current += ch;
+      escape = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escape = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current.length > 0) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+function splitFlags(args: string[]): [string[], string[]] {
+  const flags: string[] = [];
+  const positional: string[] = [];
+  for (const arg of args) {
+    if (arg.startsWith('-') && arg.length > 1) {
+      flags.push(arg);
+    } else {
+      positional.push(arg);
+    }
+  }
+  return [flags, positional];
+}
+
+function hasFlag(flags: string[], letter: string): boolean {
+  return flags.some((f) => f.slice(1).includes(letter));
+}
+
+function readInput(
+  context: MissionRuntimeContext,
+  filename?: string
+): [boolean, string] {
+  if (filename) {
+    return context.vfs.readFile(filename);
+  }
+  if (context.stdin === null) {
+    return [false, 'Girdi yok: bir dosya adı verin veya boru (|) kullanın.'];
+  }
+  return [true, context.stdin];
+}
+
+function textArgument(args: string[], context: MissionRuntimeContext): string | null {
+  if (args.length > 0) return args.join(' ');
+  return context.stdin;
+}
+
+function lineLimit(flags: string[], fallback = 10): number {
+  for (const flag of flags) {
+    const numPart = flag.slice(1);
+    if (/^\d+$/.test(numPart)) {
+      return Number(numPart);
+    }
+  }
+  return fallback;
+}
+
+function numericKey(line: string): number {
+  const trimmed = line.trim();
+  if (!trimmed) return 0;
+  const firstToken = trimmed.split(/\s+/)[0];
+  const parsed = Number(firstToken);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export const HELP_TEXT = [
+  'Kullanılabilir SOC Terminal Komutları (boru: komut1 | komut2):',
+  '  DOSYA SİSTEMİ',
+  '  ls [-a] [dizin]               Dizin içeriğini listeler (-a gizli dosyalar)',
+  '  cd <dizin>  |  pwd            Dizin değiştirir / bulunduğun dizini gösterir',
+  '  cat <dosya>                   Dosya içeriğini yazdırır',
+  '  find <desen> [dizin]          Ada göre dosya arar (alt dizinler dahil)',
+  '  sha256 <dosya>                Dosyanın SHA-256 özetini hesaplar',
+  '  quarantine <dosya>            Dosyayı karantinaya alır',
+  '  METİN İŞLEME',
+  '  grep [-v] [-c] <kelime> [dosya]    Satır süzer (-v tersi, -c sayar)',
+  '  head [-N] | tail [-N] [dosya]      İlk / son N satır',
+  '  cut -d<ayraç> -f<alan> [dosya]     Alan çıkarır',
+  '  sort [-r] [-n]  |  uniq [-c]  |  wc [-l]   Sırala / tekilleştir / say',
+  '  KODLAMA',
+  '  decode | hex | rot13 [metin]  Base64 / hex / ROT13 çözer (boru girdisi alır)',
+  '  AĞ VE SÜREÇ',
+  '  scan <ip>  |  netstat  |  whois <ip>   Port tarama / bağlantılar / IP sahibi',
+  '  ps  |  kill <pid>             Süreçleri listeler / sonlandırır',
+  '  block <ip>  |  unblock <ip>   Güvenlik duvarı kuralı ekler / kaldırır',
+  '  RAPOR',
+  '  submit <yanıt>                Bulguyu raporlar',
+  '  profile | inventory | status | hint | clear',
+].join('\n');
+
+export const AVAILABLE_COMMANDS = [
   'help',
   'ls',
+  'pwd',
+  'cd',
   'cat',
+  'find',
   'grep',
-  'nmap',
+  'head',
+  'tail',
+  'wc',
+  'sort',
+  'uniq',
+  'cut',
   'scan',
+  'decode',
+  'hex',
+  'rot13',
+  'sha256',
+  'quarantine',
+  'block',
+  'unblock',
   'ps',
   'netstat',
   'whois',
-  'trace',
-  'ufw',
-  'firewall',
-  'block',
-  'close-port',
   'kill',
-  'isolate',
-  'patch',
-  'revoke',
-  'rotate-key',
-  'sinkhole',
-  'rate-limit',
-  'decrypt',
-  'bruteforce',
-  'exploit',
+  'submit',
+  'profile',
+  'inventory',
   'status',
   'hint',
-  'start',
   'clear',
 ];
 
-export function getRankForXp(xp: number): {
-  current: RankTier;
-  next: RankTier | null;
-  progressPercent: number;
-} {
-  let current = RANK_TIERS[0];
-  let next: RankTier | null = null;
-
-  for (let i = 0; i < RANK_TIERS.length; i++) {
-    if (xp >= RANK_TIERS[i].minXp) {
-      current = RANK_TIERS[i];
-      next = RANK_TIERS[i + 1] ?? null;
-    }
-  }
-
-  if (!next) {
-    return { current, next: null, progressPercent: 100 };
-  }
-
-  const span = next.minXp - current.minXp;
-  const gained = xp - current.minXp;
-  const progressPercent = Math.max(0, Math.min(100, Math.round((gained / span) * 100)));
-
-  return { current, next, progressPercent };
-}
-
-export function calculateMissionScore(params: {
-  baseXp: number;
-  integrityRemaining: number;
-  mistakes: number;
-}): { score: number; xpEarned: number } {
-  const score = Math.max(40, Math.min(100, Math.round(params.integrityRemaining)));
-  const xpEarned = Math.round(params.baseXp * (score / 100));
-  return { score, xpEarned };
-}
-
-export function evaluateUnlockedBadges(
-  profile: OperatorProfile,
-  missions: Mission[] = MISSIONS,
-  nowIso: string = new Date().toISOString()
-): { updatedBadges: Record<string, string>; newlyUnlocked: string[] } {
-  const completedList = Object.values(profile.completedMissions);
-  const completedIds = new Set(completedList.map((r) => r.missionId));
-  const completedCount = completedList.length;
-
-  const countByCategory = (category: MissionCategory): number =>
-    missions.filter((m) => m.category === category && completedIds.has(m.id)).length;
-
-  const rules: Record<string, boolean> = {
-    ilk_mudahale: completedCount >= 1,
-    terminal_ciragi: profile.totalCommandsRun >= 5,
-    terminal_ustasi: profile.totalCommandsRun >= 20 && profile.terminalCommandsUsed.length >= 6,
-    sifir_hata: profile.perfectMissions >= 1,
-    kusursuz_seri: profile.perfectMissions >= 5,
-    ag_kalkani: countByCategory('Ağ Güvenliği') >= 5,
-    iz_surucu: countByCategory('Kayıt Analizi') >= 5,
-    kod_muhafizi: countByCategory('Uygulama Güvenliği') >= 5,
-    kriz_yoneticisi: countByCategory('Olay Müdahalesi') >= 5,
-    yari_yol: completedCount >= 10,
-    siber_dedektif: completedCount >= 3 && profile.totalCommandsRun >= 12,
-    tam_yetki: completedCount >= missions.length,
-  };
-
-  const updatedBadges: Record<string, string> = { ...profile.unlockedBadges };
-  const newlyUnlocked: string[] = [];
-
-  for (const badge of BADGE_DEFINITIONS) {
-    if (rules[badge.id] && !updatedBadges[badge.id]) {
-      updatedBadges[badge.id] = nowIso;
-      newlyUnlocked.push(badge.id);
-    }
-  }
-
-  return { updatedBadges, newlyUnlocked };
-}
-
-export function applyMissionCompletion(
-  profile: OperatorProfile,
-  mission: Mission,
-  outcome: {
-    integrityRemaining: number;
-    mistakes: number;
-    commandsUsed: number;
-  },
-  nowIso: string = new Date().toISOString()
-): {
-  updatedProfile: OperatorProfile;
-  record: MissionRecord;
-  xpDelta: number;
-  newlyUnlockedBadges: string[];
-} {
-  const { score, xpEarned } = calculateMissionScore({
-    baseXp: mission.xpReward,
-    integrityRemaining: outcome.integrityRemaining,
-    mistakes: outcome.mistakes,
-  });
-
-  const existing = profile.completedMissions[mission.id];
-  const previousXp = existing ? existing.xpEarned : 0;
-  const bestXp = Math.max(previousXp, xpEarned);
-  const xpDelta = Math.max(0, bestXp - previousXp);
-
-  const record: MissionRecord = {
-    missionId: mission.id,
-    completedAt: nowIso,
-    score: existing ? Math.max(existing.score, score) : score,
-    xpEarned: bestXp,
-    mistakes: existing ? Math.min(existing.mistakes, outcome.mistakes) : outcome.mistakes,
-    commandsUsed: existing ? Math.min(existing.commandsUsed, outcome.commandsUsed) : outcome.commandsUsed,
-  };
-
-  const updatedCompleted = {
-    ...profile.completedMissions,
-    [mission.id]: record,
-  };
-
-  const perfectMissions = Object.values(updatedCompleted).filter((r) => r.mistakes === 0).length;
-  const nextMissionId = Math.min(MISSIONS.length, mission.id + 1);
-
-  const draftProfile: OperatorProfile = {
-    ...profile,
-    xp: profile.xp + xpDelta,
-    completedMissions: updatedCompleted,
-    perfectMissions,
-    activeMissionId: nextMissionId,
-  };
-
-  const { updatedBadges, newlyUnlocked } = evaluateUnlockedBadges(draftProfile, MISSIONS, nowIso);
-
-  return {
-    updatedProfile: {
-      ...draftProfile,
-      unlockedBadges: updatedBadges,
-    },
-    record,
-    xpDelta,
-    newlyUnlockedBadges: newlyUnlocked,
-  };
-}
-
-export function getCategoryProgress(
-  profile: OperatorProfile,
-  missions: Mission[] = MISSIONS
-): Array<{ category: MissionCategory; completed: number; total: number; percent: number }> {
-  const categories: MissionCategory[] = [
-    'Ağ Güvenliği',
-    'Kayıt Analizi',
-    'Uygulama Güvenliği',
-    'Olay Müdahalesi',
-  ];
-
-  return categories.map((category) => {
-    const inCategory = missions.filter((m) => m.category === category);
-    const completed = inCategory.filter((m) => Boolean(profile.completedMissions[m.id])).length;
-    const total = inCategory.length;
-    return {
-      category,
-      completed,
-      total,
-      percent: total > 0 ? Math.round((completed / total) * 100) : 0,
-    };
-  });
-}
-
-function normalizeCmd(input: string): string {
-  return input.trim().replace(/\s+/g, ' ').toLowerCase();
-}
-
-export function autocompleteTerminalInput(rawInput: string, mission: Mission): string {
-  const trimmedStart = rawInput.trimStart();
-  if (!trimmedStart) return rawInput;
-
-  const endsWithSpace = rawInput.endsWith(' ');
-  const parts = trimmedStart.split(/\s+/);
-
-  if (parts.length === 1 && !endsWithSpace) {
-    const prefix = parts[0].toLowerCase();
-    const match = CLI_COMMANDS.find((c) => c.startsWith(prefix));
-    return match ? `${match} ` : rawInput;
-  }
-
-  const cmd = parts[0].toLowerCase();
-  const lastToken = endsWithSpace ? '' : parts[parts.length - 1].toLowerCase();
-  const prefixTokens = endsWithSpace ? parts : parts.slice(0, -1);
-
-  let candidates: string[] = [];
-  if (cmd === 'cat' || cmd === 'grep' || cmd === 'decrypt') {
-    candidates = Object.keys(mission.files);
-  } else if (cmd === 'ufw' && prefixTokens.length === 1) {
-    candidates = ['deny'];
-  } else if (cmd === 'firewall' && prefixTokens.length === 1) {
-    candidates = ['block'];
-  } else if (cmd === 'ufw' || cmd === 'firewall' || cmd === 'block' || cmd === 'isolate' || cmd === 'whois' || cmd === 'trace') {
-    candidates = [mission.attackerIp, mission.targetIp];
-  } else if (cmd === 'nmap') {
-    candidates = [mission.targetIp, mission.targetHost];
-  } else if (cmd === 'close-port') {
-    candidates = mission.ports.map((p) => String(p.port));
-  } else if (cmd === 'kill') {
-    candidates = mission.processes.map((p) => String(p.pid));
-  }
-
-  const found = candidates.find((c) => c.toLowerCase().startsWith(lastToken));
-  if (!found) return rawInput;
-
-  return `${prefixTokens.join(' ')} ${found}`;
-}
-
-export function executeTerminalCommand(
-  rawInput: string,
-  mission: Mission,
-  username: string
-): TerminalCommandResult {
-  const normalized = normalizeCmd(rawInput);
-  if (!normalized) {
-    return { lines: [], matchedObjectiveIds: [], integrityDelta: 0, canonicalCommand: '' };
-  }
-
-  const parts = normalized.split(' ');
-  const cmd = parts[0];
-  const args = parts.slice(1);
-
-  // Check destructive/wrong traps first!
-  for (const trap of mission.traps) {
-    const hit = trap.matchPatterns.some((pattern) => {
-      const p = normalizeCmd(pattern);
-      return normalized === p || normalized.startsWith(`${p} `);
-    });
-    if (hit) {
-      return {
-        canonicalCommand: cmd,
-        matchedObjectiveIds: [],
-        integrityDelta: -trap.damage,
-        trapTriggered: true,
-        lines: [
-          { kind: 'error', text: `[KRİTİK HATA] ${trap.reason}` },
-        ],
-      };
-    }
-  }
-
-  // Match real CLI objectives
-  const matchedObjectiveIds = mission.objectives
-    .filter((obj) =>
-      obj.acceptedCommands.some((pattern) => {
-        const p = normalizeCmd(pattern);
-        return normalized === p;
-      })
-    )
-    .map((obj) => obj.id);
-
+function executeSingleCommand(
+  cmd: string,
+  args: string[],
+  context: MissionRuntimeContext
+): string {
   switch (cmd) {
-    case 'clear':
-      return {
-        lines: [],
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        clearScreen: true,
-        canonicalCommand: 'clear',
-      };
-
-    case 'start': {
-      const levelNum = Number(args[0]);
-      if (!Number.isInteger(levelNum) || levelNum < 1 || levelNum > MISSIONS.length) {
-        return {
-          canonicalCommand: 'start',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: `Kullanım: start <1-${MISSIONS.length}> (ör. start 2)` }],
-        };
-      }
-      const next = MISSIONS.find((m) => m.id === levelNum)!;
-      return {
-        canonicalCommand: 'start',
-        matchedObjectiveIds: [],
-        integrityDelta: 0,
-        launchMissionId: next.id,
-        lines: [
-          { kind: 'success', text: `Operasyon yükleniyor: ${next.code} — ${next.title}` },
-        ],
-      };
-    }
-
     case 'help':
-      return {
-        canonicalCommand: 'help',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          { kind: 'system', text: 'CYBER SIMULATOR 132 — Siber Saldırı & Savunma Komutları:' },
-          { kind: 'output', text: '  nmap [ip] / scan       Açık ve zafiyetli portları tara' },
-          { kind: 'output', text: '  ls / cat <dosya>       Kanıt ve log dosyalarını listele / oku' },
-          { kind: 'output', text: '  grep <kelime> <dosya>  Log içinde anahtar kelime ara' },
-          { kind: 'output', text: '  ps / netstat           Çalışan süreçleri (PID) ve ağ bağlantılarını gör' },
-          { kind: 'output', text: '  whois <ip> / trace <ip> Saldırgan istihbaratı ve yönlendirme izi' },
-          { kind: 'output', text: '  ufw deny <ip>          Güvenlik duvarında IP/alt ağ engelle (veya block <ip>)' },
-          { kind: 'output', text: '  close-port <port>      Zafiyetli servis portunu kapat' },
-          { kind: 'output', text: '  kill <pid>             Zararlı çalışan süreci sonlandır' },
-          { kind: 'output', text: '  isolate <ip>           Enfekte veya yetkisiz makineyi karantinaya al' },
-          { kind: 'output', text: '  revoke <hesap/token>   Ele geçirilen kullanıcı veya anahtarı iptal et' },
-          { kind: 'output', text: '  sinkhole <domain>      Zararlı alan adını DNS sinkhole ile kes' },
-          { kind: 'output', text: '  rate-limit <yol>       DDoS altındaki uç noktaya oran sınırlama uygula' },
-          { kind: 'output', text: '  patch <hedef>          Zafiyet yaması uygula (sqli, xss, dnssec, zeroday...)' },
-          { kind: 'output', text: '  decrypt [dosya]        Şifreli/hex yükü veya IOC imzasını çöz' },
-          { kind: 'output', text: '  bruteforce / exploit   Red Team yetkili sızma testi çalıştır' },
-          { kind: 'output', text: '  hint / status / clear  Sıradaki komut ipucu, durum veya ekran temizle' },
-        ],
-      };
-
-    case 'whoami':
-      return {
-        canonicalCommand: 'whoami',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [{ kind: 'output', text: `${username}@${mission.code.toLowerCase()} (${mission.role})` }],
-      };
-
-    case 'status':
-      return {
-        canonicalCommand: 'status',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          { kind: 'system', text: `Aktif Seviye: ${mission.code} — ${mission.title} (${mission.role})` },
-          { kind: 'output', text: `Hedef: ${mission.targetHost} (${mission.targetIp})` },
-          { kind: 'output', text: `Tehdit: ${mission.threatLabel}` },
-          { kind: 'output', text: `Şüpheli Kaynak: ${mission.attackerIp}` },
-        ],
-      };
-
-    case 'hint':
-      return {
-        canonicalCommand: 'hint',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          { kind: 'system', text: `${mission.code} Operasyon Komut İpuçları:` },
-          ...mission.objectives.map((obj, idx) => ({
-            kind: 'warning' as const,
-            text: `  ${idx + 1}. [${obj.phase}] ${obj.label}  ->  ${obj.hint}`,
-          })),
-        ],
-      };
+      return HELP_TEXT;
 
     case 'ls': {
-      const fileNames = Object.keys(mission.files);
-      return {
-        canonicalCommand: 'ls',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          { kind: 'system', text: `/var/ops/${mission.code.toLowerCase()}/` },
-          { kind: 'output', text: fileNames.join('   ') },
-        ],
-      };
+      const [flags, positional] = splitFlags(args);
+      const target = positional[0] ?? null;
+      const items = context.vfs.listDir(hasFlag(flags, 'a'), target);
+      if (items === null) {
+        return `ls: ${target}: Böyle bir dizin bulunamadı.`;
+      }
+      return items.length > 0 ? items.join('   ') : '(Dizin boş)';
+    }
+
+    case 'pwd':
+      return context.vfs.pwd;
+
+    case 'cd': {
+      const target = args[0] ?? '/';
+      const [, msg] = context.vfs.changeDir(target);
+      return msg;
     }
 
     case 'cat': {
-      const targetFile = args[0];
-      if (!targetFile) {
-        return {
-          canonicalCommand: 'cat',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [
-            {
-              kind: 'error',
-              text: `Kullanım: cat <dosya>. Mevcut dosyalar: ${Object.keys(mission.files).join(', ')}`,
-            },
-          ],
-        };
-      }
-      const matchedKey = Object.keys(mission.files).find(
-        (f) => f.toLowerCase() === targetFile.toLowerCase()
-      );
-      if (!matchedKey) {
-        return {
-          canonicalCommand: 'cat',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [
-            {
-              kind: 'error',
-              text: `cat: '${targetFile}' bulunamadı. Mevcut dosyalar: ${Object.keys(mission.files).join(', ')}`,
-            },
-          ],
-        };
-      }
-      return {
-        canonicalCommand: 'cat',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          { kind: 'system', text: `--- ${matchedKey} ---` },
-          ...mission.files[matchedKey].split('\n').map((line) => ({
-            kind: 'output' as const,
-            text: line,
-          })),
-        ],
-      };
+      if (args.length === 0) return 'Kullanım: cat <dosya_adi>';
+      const [, msg] = context.vfs.readFile(args[0]);
+      return msg;
+    }
+
+    case 'find': {
+      if (args.length === 0) return 'Kullanım: find <desen> [dizin]';
+      const matches = context.vfs.find(args[0], args[1] ?? null);
+      if (matches.length > 0) return matches.join('\n');
+      return context.inPipeline ? '' : '(Eşleşen dosya bulunamadı)';
     }
 
     case 'grep': {
-      if (args.length < 1) {
-        return {
-          canonicalCommand: 'grep',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: 'Kullanım: grep <kelime> [dosya]' }],
-        };
+      const [flags, positional] = splitFlags(args);
+      if (positional.length === 0) {
+        return 'Kullanım: grep [-v] [-c] <kelime> [dosya]';
       }
-      const needle = args[0].toLowerCase();
-      const targetFile = args[1];
-      const filesToSearch = targetFile
-        ? Object.entries(mission.files).filter(
-            ([k]) => k.toLowerCase() === targetFile.toLowerCase()
-          )
-        : Object.entries(mission.files);
+      const [ok, content] = readInput(context, positional[1]);
+      if (!ok) return content;
+      const invert = hasFlag(flags, 'v');
+      const keyword = positional[0].toLowerCase();
+      const lines = content ? content.split(/\r?\n/) : [];
+      const matched = lines.filter(
+        (ln) => ln.toLowerCase().includes(keyword) !== invert
+      );
+      if (hasFlag(flags, 'c')) return String(matched.length);
+      if (matched.length > 0) return matched.join('\n');
+      return context.inPipeline ? '' : '(Eşleşen satır bulunamadı)';
+    }
 
-      if (filesToSearch.length === 0) {
-        return {
-          canonicalCommand: 'grep',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: `grep: '${targetFile}' bulunamadı.` }],
-        };
+    case 'head': {
+      const [flags, positional] = splitFlags(args);
+      const [ok, content] = readInput(context, positional[0]);
+      if (!ok) return content;
+      const lines = content ? content.split(/\r?\n/) : [];
+      return lines.slice(0, lineLimit(flags)).join('\n');
+    }
+
+    case 'tail': {
+      const [flags, positional] = splitFlags(args);
+      const [ok, content] = readInput(context, positional[0]);
+      if (!ok) return content;
+      const lines = content ? content.split(/\r?\n/) : [];
+      const count = lineLimit(flags);
+      return lines.slice(-count).join('\n');
+    }
+
+    case 'wc': {
+      const [flags, positional] = splitFlags(args);
+      const [ok, content] = readInput(context, positional[0]);
+      if (!ok) return content;
+      const lines = content ? content.split(/\r?\n/).length : 0;
+      if (hasFlag(flags, 'l')) return String(lines);
+      const words = content.trim() ? content.trim().split(/\s+/).length : 0;
+      return `${lines} satır  ${words} sözcük  ${content.length} karakter`;
+    }
+
+    case 'sort': {
+      const [flags, positional] = splitFlags(args);
+      const [ok, content] = readInput(context, positional[0]);
+      if (!ok) return content;
+      const lines = content ? content.split(/\r?\n/) : [];
+      const isNumeric = hasFlag(flags, 'n');
+      const isReverse = hasFlag(flags, 'r');
+      const sorted = [...lines].sort((a, b) => {
+        if (isNumeric) return numericKey(a) - numericKey(b);
+        return a < b ? -1 : a > b ? 1 : 0;
+      });
+      if (isReverse) sorted.reverse();
+      return sorted.join('\n');
+    }
+
+    case 'uniq': {
+      const [flags, positional] = splitFlags(args);
+      const [ok, content] = readInput(context, positional[0]);
+      if (!ok) return content;
+      const lines = content ? content.split(/\r?\n/) : [];
+      const groups: Array<[string, number]> = [];
+      for (const line of lines) {
+        if (groups.length > 0 && groups[groups.length - 1][0] === line) {
+          groups[groups.length - 1][1] += 1;
+        } else {
+          groups.push([line, 1]);
+        }
       }
+      if (hasFlag(flags, 'c')) {
+        return groups
+          .map(([line, count]) => `${String(count).padStart(4, ' ')} ${line}`)
+          .join('\n');
+      }
+      return groups.map(([line]) => line).join('\n');
+    }
 
-      const matches: Array<{ kind: TerminalLine['kind']; text: string }> = [];
-      for (const [fname, content] of filesToSearch) {
-        for (const line of content.split('\n')) {
-          if (line.toLowerCase().includes(needle)) {
-            matches.push({ kind: 'success', text: `${fname}: ${line}` });
+    case 'cut': {
+      let delimiter = '\t';
+      let spec = '';
+      let filename: string | undefined;
+
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (arg.startsWith('-d')) {
+          if (arg.length > 2) {
+            delimiter = arg.slice(2);
+          } else if (i + 1 < args.length) {
+            i += 1;
+            delimiter = args[i];
           }
+        } else if (arg.startsWith('-f')) {
+          if (arg.length > 2) {
+            spec = arg.slice(2);
+          } else if (i + 1 < args.length) {
+            i += 1;
+            spec = args[i];
+          }
+        } else {
+          filename = arg;
         }
       }
 
-      if (matches.length === 0) {
-        return {
-          canonicalCommand: 'grep',
-          matchedObjectiveIds,
-          integrityDelta: 0,
-          lines: [{ kind: 'warning', text: `'${args[0]}' için eşleşen satır yok.` }],
-        };
+      const fields = spec
+        .split(',')
+        .map((x) => x.trim())
+        .filter((x) => /^\d+$/.test(x) && Number(x) > 0)
+        .map(Number);
+
+      if (fields.length === 0) {
+        return 'Kullanım: cut -d<ayraç> -f<alan[,alan]> [dosya]';
       }
-      return { canonicalCommand: 'grep', matchedObjectiveIds, integrityDelta: 0, lines: matches };
+
+      const [ok, content] = readInput(context, filename);
+      if (!ok) return content;
+
+      const lines = content ? content.split(/\r?\n/) : [];
+      return lines
+        .map((line) => {
+          const parts = line.split(delimiter);
+          return fields
+            .filter((n) => n <= parts.length)
+            .map((n) => parts[n - 1])
+            .join(delimiter);
+        })
+        .join('\n');
     }
 
-    case 'scan':
-    case 'nmap':
-      return {
-        canonicalCommand: 'nmap',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          { kind: 'system', text: `Nmap taraması: ${mission.targetHost} (${mission.targetIp})` },
-          ...mission.ports.map((p) => ({
-            kind: (p.state === 'vulnerable' ? 'warning' : 'output') as TerminalLine['kind'],
-            text: `  ${String(p.port).padEnd(6, ' ')} ${p.service.padEnd(14, ' ')} [${p.state.toUpperCase()}]  ${p.banner}`,
-          })),
-        ],
-      };
+    case 'scan': {
+      if (args.length === 0) return 'Kullanım: scan <ip_adresi>';
+      const ip = args[0];
+      const info = context.networkMap[ip];
+      if (info) {
+        return `[NMAP TARAMA SONUCU - ${ip}]\n${info}`;
+      }
+      return `Host ${ip} yanıt vermiyor veya açık port bulunamadı.`;
+    }
 
-    case 'ps':
-      return {
-        canonicalCommand: 'ps',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          { kind: 'system', text: `PID    USER        PROCESS          DETAY` },
-          ...mission.processes.map((proc) => ({
-            kind: (proc.suspicious ? 'warning' : 'output') as TerminalLine['kind'],
-            text: `${String(proc.pid).padEnd(6, ' ')} ${proc.user.padEnd(11, ' ')} ${proc.name.padEnd(16, ' ')} ${proc.detail}${proc.suspicious ? ' [ŞÜPHELİ]' : ''}`,
-          })),
-        ],
-      };
+    case 'decode': {
+      const raw = textArgument(args, context);
+      if (raw === null) return 'Kullanım: decode <base64_metni>';
+      const decoded = decodeBase64Strict(raw);
+      if (decoded === null) return 'Hata: Geçersiz Base64 şifreli metin formatı.';
+      return context.inPipeline
+        ? decoded
+        : `[DECODE BAŞARILI] Çözülen Veri: ${decoded}`;
+    }
 
-    case 'netstat':
-      return {
-        canonicalCommand: 'netstat',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          { kind: 'system', text: `Aktif Ağ Soketleri (${mission.targetHost}):` },
-          ...mission.ports.map((p) => ({
-            kind: (p.state === 'vulnerable' ? 'warning' : 'output') as TerminalLine['kind'],
-            text: `  TCP ${mission.targetIp}:${p.port}  STATE=${p.state.toUpperCase()}  (${p.service})`,
-          })),
-          {
-            kind: 'warning',
-            text: `  ESTAB ${mission.attackerIp} <-> ${mission.targetIp}  [${mission.threatLabel}]`,
-          },
-        ],
-      };
+    case 'hex': {
+      const raw = textArgument(args, context);
+      if (raw === null) return 'Kullanım: hex <hex_metni>';
+      const decoded = decodeHexStrict(raw);
+      if (decoded === null) return 'Hata: Geçersiz hex dizisi.';
+      return context.inPipeline
+        ? decoded
+        : `[HEX ÇÖZÜLDÜ] Çözülen Veri: ${decoded}`;
+    }
+
+    case 'rot13': {
+      const raw = textArgument(args, context);
+      if (raw === null) return 'Kullanım: rot13 <metin>';
+      const result = rot13(raw);
+      return context.inPipeline ? result : `[ROT13] Sonuç: ${result}`;
+    }
+
+    case 'sha256': {
+      if (args.length === 0) return 'Kullanım: sha256 <dosya>';
+      const [ok, content] = context.vfs.readFile(args[0]);
+      if (!ok) return content;
+      const digest = sha256Hex(content);
+      return `${digest}  ${context.vfs.absolutePath(args[0])}`;
+    }
+
+    case 'quarantine': {
+      if (args.length === 0) return 'Kullanım: quarantine <dosya>';
+      const absPath = context.vfs.absolutePath(args[0]);
+      if (!context.vfs.removeFile(args[0])) {
+        return `quarantine: ${args[0]}: Dosya bulunamadı.`;
+      }
+      context.quarantined.add(absPath);
+      return `[KARANTİNA] ${absPath} izole edildi.`;
+    }
+
+    case 'block': {
+      if (args.length === 0) return 'Kullanım: block <ip_adresi>';
+      const ip = args[0];
+      if (!isValidIpv4(ip)) {
+        return `Hata: '${ip}' geçerli bir IP adresi değil.`;
+      }
+      context.blockedIps.add(ip);
+      return `[FIREWALL] ${ip} adresi kara listeye alındı ve bağlantısı kesildi!`;
+    }
+
+    case 'unblock': {
+      if (args.length === 0) return 'Kullanım: unblock <ip_adresi>';
+      const ip = args[0];
+      if (!context.blockedIps.has(ip)) {
+        return `[FIREWALL] ${ip} zaten kara listede değil.`;
+      }
+      context.blockedIps.delete(ip);
+      return `[FIREWALL] ${ip} kara listeden çıkarıldı.`;
+    }
+
+    case 'ps': {
+      const pids = Object.keys(context.processes).sort(
+        (a, b) => Number(a) - Number(b)
+      );
+      if (pids.length === 0) return '(Çalışan süreç yok)';
+      const lines = ['PID    KULLANICI   KOMUT'];
+      for (const pid of pids) {
+        const proc = context.processes[pid];
+        lines.push(`${pid.padEnd(6, ' ')} ${proc.user.padEnd(11, ' ')} ${proc.cmd}`);
+      }
+      return lines.join('\n');
+    }
+
+    case 'netstat': {
+      if (context.connections.length === 0) return '(Aktif bağlantı yok)';
+      return [
+        'PROTO DURUM        YEREL ADRES        YÖN / UZAK ADRES        SÜREÇ',
+        ...context.connections,
+      ].join('\n');
+    }
 
     case 'whois': {
-      const target = args[0] || mission.attackerIp;
-      return {
-        canonicalCommand: 'whois',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          { kind: 'system', text: `WHOIS Raporu: ${target}` },
-          { kind: 'output', text: `  ${mission.whoisInfo}` },
-        ],
-      };
-    }
-
-    case 'trace': {
-      const target = args[0] || mission.attackerIp;
-      return {
-        canonicalCommand: 'trace',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          { kind: 'system', text: `Traceroute -> ${target}` },
-          { kind: 'output', text: `  1  10.132.0.1      corp-core-gw     1.1 ms` },
-          { kind: 'output', text: `  2  10.132.255.2    edge-firewall    3.4 ms` },
-          { kind: 'warning', text: `  3  ${target.padEnd(15, ' ')} hedef-düğüm      27.8 ms` },
-        ],
-      };
-    }
-
-    case 'ufw':
-    case 'firewall':
-    case 'block': {
-      const target =
-        cmd === 'block'
-          ? args[0]
-          : args[0] === 'deny' || args[0] === 'block'
-            ? args[1]
-            : args[0];
-
-      if (!target) {
-        return {
-          canonicalCommand: 'ufw',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: 'Kullanım: ufw deny <ip_veya_port> veya block <ip>' }],
-        };
-      }
-
-      if (matchedObjectiveIds.length > 0) {
-        return {
-          canonicalCommand: 'ufw',
-          matchedObjectiveIds,
-          integrityDelta: 0,
-          lines: [
-            { kind: 'success', text: `[UFW] Kural aktif: DENY IN/OUT ${target}` },
-            { kind: 'success', text: 'Saldırı trafiği kenar güvenlik duvarında kesildi.' },
-          ],
-        };
-      }
-
-      return {
-        canonicalCommand: 'ufw',
-        matchedObjectiveIds: [],
-        integrityDelta: 0,
-        lines: [
-          {
-            kind: 'warning',
-            text: `[UFW] ${target} için kural eklendi ancak aktif tehdit kaynağı henüz engellenmedi. Logları kontrol et.`,
-          },
-        ],
-      };
-    }
-
-    case 'close-port': {
-      const portStr = args[0];
-      if (!portStr || Number.isNaN(Number(portStr))) {
-        return {
-          canonicalCommand: 'close-port',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: 'Kullanım: close-port <port_numarası> (ör. close-port 23)' }],
-        };
-      }
-      if (matchedObjectiveIds.length > 0) {
-        return {
-          canonicalCommand: 'close-port',
-          matchedObjectiveIds,
-          integrityDelta: 0,
-          lines: [
-            { kind: 'success', text: `[PORT KAPATILDI] TCP/${portStr} servisi durduruldu ve girişe kapatıldı.` },
-          ],
-        };
-      }
-      return {
-        canonicalCommand: 'close-port',
-        matchedObjectiveIds: [],
-        integrityDelta: 0,
-        lines: [
-          { kind: 'warning', text: `TCP/${portStr} bu görevde kapatılması gereken zafiyetli port değil.` },
-        ],
-      };
+      if (args.length === 0) return 'Kullanım: whois <ip_adresi>';
+      const record = context.whois[args[0]];
+      return record
+        ? `[WHOIS ${args[0]}] ${record}`
+        : `[WHOIS ${args[0]}] Kayıt bulunamadı.`;
     }
 
     case 'kill': {
-      const pid = Number(args[0]);
-      if (!Number.isInteger(pid)) {
-        return {
-          canonicalCommand: 'kill',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: 'Kullanım: kill <PID> (PID görmek için `ps` yazın)' }],
-        };
-      }
-      const proc = mission.processes.find((p) => p.pid === pid);
-      if (!proc) {
-        return {
-          canonicalCommand: 'kill',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: `kill: PID ${pid} bulunamadı. Aktif süreçler için 'ps' yazın.` }],
-        };
-      }
-      return {
-        canonicalCommand: 'kill',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          {
-            kind: matchedObjectiveIds.length > 0 ? 'success' : 'warning',
-            text: `[SIGKILL] PID ${pid} (${proc.name}) başarıyla sonlandırıldı.`,
-          },
-        ],
-      };
+      if (args.length === 0) return 'Kullanım: kill <pid>';
+      const pid = args[0];
+      const proc = context.processes[pid];
+      if (!proc) return `kill: (${pid}): Böyle bir süreç yok.`;
+      delete context.processes[pid];
+      context.killedPids.add(pid);
+      const bin = proc.cmd.split(/\s+/)[0] ?? proc.cmd;
+      return `[KILL] PID ${pid} (${bin}) sonlandırıldı.`;
     }
 
-    case 'isolate': {
-      const target = args[0];
-      if (!target) {
-        return {
-          canonicalCommand: 'isolate',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: 'Kullanım: isolate <ip_adresi>' }],
-        };
-      }
-      return {
-        canonicalCommand: 'isolate',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          {
-            kind: matchedObjectiveIds.length > 0 ? 'success' : 'warning',
-            text:
-              matchedObjectiveIds.length > 0
-                ? `[KARANTİNA] ${target} düğümü VLAN-ISOLATED ağına ayrıldı; yatay yayılım durduruldu.`
-                : `[UYARI] ${target} izole edildi ancak asıl tehdit kaynağı bu IP değil.`,
-          },
-        ],
-      };
+    case 'submit': {
+      const answer = args.join(' ').trim();
+      if (!answer) return 'Kullanım: submit <yanıt>';
+      context.submitted.push(answer.toLowerCase());
+      return `[RAPOR] Yanıt kaydedildi: ${answer}`;
     }
 
-    case 'revoke':
-    case 'rotate-key': {
-      const target = args[0];
-      if (!target) {
-        return {
-          canonicalCommand: 'revoke',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: 'Kullanım: revoke <kullanıcı_veya_anahtar>' }],
-        };
-      }
-      return {
-        canonicalCommand: 'revoke',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          {
-            kind: matchedObjectiveIds.length > 0 ? 'success' : 'warning',
-            text:
-              matchedObjectiveIds.length > 0
-                ? `[YETKİ İPTAL] '${target}' oturumları ve kimlik anahtarları geçersiz kılındı.`
-                : `[BİLGİ] '${target}' için iptal isteği işlendi ancak hedef kimlik bu değil.`,
-          },
-        ],
-      };
+    case 'profile': {
+      if (!context.player) return 'Aktif analist oturumu bulunamadı.';
+      const p = context.player;
+      return [
+        '[ANALİST PROFİLİ]',
+        `  Kullanıcı  : ${p.username} | Rütbe: ${p.rank} (Sv.${p.level})`,
+        `  XP / Puan  : ${p.experience} XP | ${p.score} Puan`,
+        `  Görevler   : ${p.completedMissions.length}/${SOC_CONSTANTS.TOTAL_MISSIONS} tamamlandı`,
+      ].join('\n');
     }
 
-    case 'sinkhole': {
-      const domain = args[0];
-      if (!domain) {
-        return {
-          canonicalCommand: 'sinkhole',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: 'Kullanım: sinkhole <zararlı_alan_adı>' }],
-        };
+    case 'inventory': {
+      if (!context.player) return 'Aktif analist oturumu bulunamadı.';
+      if (context.player.inventory.length === 0) {
+        return '[ENVANTER] Henüz araç veya sertifika kazanılmadı.';
       }
-      return {
-        canonicalCommand: 'sinkhole',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          {
-            kind: matchedObjectiveIds.length > 0 ? 'success' : 'warning',
-            text:
-              matchedObjectiveIds.length > 0
-                ? `[DNS SINKHOLE] ${domain} -> 0.0.0.0 yönlendirildi. Veri çıkışı kesildi.`
-                : `[DNS] ${domain} kaydedildi ancak görevdeki zararlı alan adı farklı.`,
-          },
-        ],
-      };
+      return '[ENVANTER]\n  - ' + context.player.inventory.join('\n  - ');
     }
 
-    case 'rate-limit': {
-      const route = args[0];
-      if (!route) {
-        return {
-          canonicalCommand: 'rate-limit',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: 'Kullanım: rate-limit <uç_nokta> (ör. rate-limit /api/search)' }],
-        };
-      }
-      return {
-        canonicalCommand: 'rate-limit',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          {
-            kind: matchedObjectiveIds.length > 0 ? 'success' : 'warning',
-            text:
-              matchedObjectiveIds.length > 0
-                ? `[WAF/LB] ${route} için 30 req/dk oran sınırlaması etkinleştirildi. CPU %18 seviyesine indi.`
-                : `[WAF/LB] ${route} sınırlandı ancak DDoS altındaki uç nokta bu değil.`,
-          },
-        ],
-      };
+    case 'status': {
+      const showSet = (set: Set<string>) =>
+        set.size > 0 ? Array.from(set).sort().join(', ') : 'Yok';
+      return [
+        '[SİSTEM DURUMU]',
+        `  Aktif Görev       : ${context.mission.missionName}`,
+        `  Sanal Dizin       : ${context.vfs.pwd}`,
+        `  Engellenen IP'ler : ${showSet(context.blockedIps)}`,
+        `  Sonlandırılan PID : ${showSet(context.killedPids)}`,
+        `  Karantinadakiler  : ${showSet(context.quarantined)}`,
+      ].join('\n');
     }
 
-    case 'patch':
-    case 'chmod-suid': {
-      const target = args[0];
-      if (!target) {
-        return {
-          canonicalCommand: 'patch',
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: 'Kullanım: patch <bileşen> (ör. patch sqli, patch dnssec, patch zeroday)' }],
-        };
-      }
-      return {
-        canonicalCommand: 'patch',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          {
-            kind: matchedObjectiveIds.length > 0 ? 'success' : 'warning',
-            text:
-              matchedObjectiveIds.length > 0
-                ? `[YAMA UYGULANDI] '${target}' sertleştirme paketi başarıyla kuruldu ve doğrulandı.`
-                : `[YAMA] '${target}' için eşleşen zafiyet bulunamadı. Doğru hedef için 'hint' yazın.`,
-          },
-        ],
-      };
-    }
-
-    case 'decrypt': {
-      return {
-        canonicalCommand: 'decrypt',
-        matchedObjectiveIds,
-        integrityDelta: 0,
-        lines: [
-          { kind: 'system', text: 'Kripto/Hex çözümleme motoru çalıştırıldı...' },
-          {
-            kind: 'success',
-            text:
-              mission.decryptedMessage ??
-              `Analiz tamamlandı: ${mission.targetHost} üzerinde çözümlenecek ek veri bulunmadı.`,
-          },
-        ],
-      };
-    }
-
-    case 'bruteforce':
-    case 'exploit': {
-      const target = args[0];
-      if (!target) {
-        return {
-          canonicalCommand: cmd,
-          matchedObjectiveIds: [],
-          integrityDelta: 0,
-          lines: [{ kind: 'error', text: `Kullanım: ${cmd} <hedef> (ör. bruteforce staging_user, exploit suid, exploit jwt)` }],
-        };
-      }
-      if (matchedObjectiveIds.length > 0) {
-        return {
-          canonicalCommand: cmd,
-          matchedObjectiveIds,
-          integrityDelta: 0,
-          lines: [
-            { kind: 'system', text: `[RED TEAM] Yetkili ${cmd} modülü çalıştırılıyor -> ${target}...` },
-            { kind: 'success', text: `[BAŞARILI] Zafiyet kanıtlandı (PoC doğrulandı): '${target}' üzerinde yetkisiz erişim yolu tespit edildi.` },
-          ],
-        };
-      }
-      return {
-        canonicalCommand: cmd,
-        matchedObjectiveIds: [],
-        integrityDelta: 0,
-        lines: [
-          { kind: 'warning', text: `[RED TEAM] '${target}' üzerinde sömürülebilir bir vektör bulunamadı.` },
-        ],
-      };
-    }
+    case 'hint':
+      return `[İPUCU] ${context.mission.hint}`;
 
     default:
-      return {
-        canonicalCommand: cmd,
-        matchedObjectiveIds: [],
-        integrityDelta: 0,
-        lines: [
-          {
-            kind: 'error',
-            text: `Bilinmeyen komut: '${cmd}'. Komut listesi için 'help', seviye ipucu için 'hint' yazın.`,
-          },
-        ],
-      };
+      return `Tanınmayan komut: '${cmd}'. Komut listesi için 'help' yazın.`;
   }
+}
+
+export function buildMissionContext(
+  mission: SocMission,
+  player: PlayerSnapshot | null
+): MissionRuntimeContext {
+  const data = mission.scenarioData;
+  const vfs = new VirtualFileSystem(
+    deepClone(data.fileTree),
+    [...(data.startPath ?? [])]
+  );
+  return {
+    mission,
+    vfs,
+    networkMap: { ...(data.networkMap ?? {}) },
+    processes: deepClone(data.processes ?? {}),
+    connections: [...(data.connections ?? [])],
+    whois: { ...(data.whois ?? {}) },
+    blockedIps: new Set<string>(),
+    killedPids: new Set<string>(),
+    quarantined: new Set<string>(),
+    submitted: [],
+    inPipeline: false,
+    stdin: null,
+    player,
+  };
+}
+
+export function runCommand(
+  rawInput: string,
+  context: MissionRuntimeContext
+): { cmd: string; output: string } {
+  const cleaned = rawInput.trim();
+  if (!cleaned) return { cmd: '', output: '' };
+  if (cleaned.toLowerCase() === 'clear') {
+    return { cmd: 'clear', output: '__CLEAR__' };
+  }
+
+  const segments = cleaned.split('|').map((s) => s.trim());
+  if (segments.some((s) => s.length === 0)) {
+    return {
+      cmd: 'hata',
+      output: 'Hata: Boru (|) işaretinin iki yanında da komut olmalı.',
+    };
+  }
+
+  context.inPipeline = segments.length > 1;
+  let stdin: string | null = null;
+  let cmd = '';
+  let output = '';
+
+  try {
+    for (const segment of segments) {
+      const parts = tokenizeSegment(segment);
+      if (parts.length === 0) continue;
+      cmd = parts[0].toLowerCase();
+      const args = parts.slice(1);
+      context.stdin = stdin;
+      output = executeSingleCommand(cmd, args, context);
+      if (output.startsWith('Tanınmayan komut:')) {
+        return { cmd, output };
+      }
+      stdin = output;
+    }
+  } finally {
+    context.stdin = null;
+    context.inPipeline = false;
+  }
+
+  return { cmd, output };
+}
+
+function setsEqual(a: Set<string>, expected?: string[]): boolean {
+  const target = new Set(expected ?? []);
+  if (a.size !== target.size) return false;
+  for (const item of a) {
+    if (!target.has(item)) return false;
+  }
+  return true;
+}
+
+function matchesSolution(
+  context: MissionRuntimeContext,
+  keys: Array<'blocked' | 'killed' | 'quarantined'>
+): boolean {
+  const solution = context.mission.scenarioData.solution ?? {};
+  return keys.every((key) => {
+    if (key === 'blocked') return setsEqual(context.blockedIps, solution.blocked);
+    if (key === 'killed') return setsEqual(context.killedPids, solution.killed);
+    return setsEqual(context.quarantined, solution.quarantined);
+  });
+}
+
+function hasAnswered(context: MissionRuntimeContext): boolean {
+  const expected = context.mission.scenarioData.solution?.answer?.toLowerCase();
+  if (!expected) return false;
+  return context.submitted.includes(expected);
+}
+
+export function validateMissionStep(
+  mission: SocMission,
+  cmd: string,
+  output: string,
+  context: MissionRuntimeContext
+): boolean {
+  switch (mission.missionClass) {
+    case 'TerminalBasicsMission':
+      return output.includes('SOC-2026');
+    case 'HiddenConfigMission':
+      return output.includes('KEY_ALPHA_99');
+    case 'AuthLogAnalysisMission':
+      return cmd === 'grep' && output.includes('185.220.101.45');
+    case 'PortDiscoveryMission':
+      return cmd === 'scan' && output.toLowerCase().includes('telnet');
+    case 'ServiceAuditMission':
+      return output.includes('BACKDOOR_CVE_2011');
+    case 'PayloadDecodeMission':
+      return cmd === 'decode' && output.includes('C2_INDIR_10.0.0.9');
+    case 'BruteForceBlockMission':
+      return context.blockedIps.has('45.33.22.11');
+    case 'MalwareIoCMission':
+      return output.includes('Trojan.Linux.Agent.X');
+    case 'LateralMovementMission':
+      return context.blockedIps.has('172.16.9.9');
+    case 'C2TakedownMission':
+      return context.blockedIps.has('91.198.174.192');
+    case 'TopAttackerMission':
+      return matchesSolution(context, ['blocked']);
+    case 'ExfiltrationMission':
+      return matchesSolution(context, ['killed', 'blocked']);
+    case 'LayeredEncodingMission':
+      return matchesSolution(context, ['blocked']);
+    case 'FileIntegrityMission':
+      return matchesSolution(context, ['quarantined']);
+    case 'TimelineForensicsMission':
+      return hasAnswered(context);
+    case 'RansomwareResponseMission':
+      return matchesSolution(context, ['killed', 'blocked']);
+    case 'SqlInjectionTraceMission':
+      return matchesSolution(context, ['blocked']) && hasAnswered(context);
+    case 'PersistenceHuntMission':
+      return matchesSolution(context, ['quarantined', 'blocked']);
+    case 'PivotChainMission':
+      return matchesSolution(context, ['blocked']);
+    case 'KillChainMission':
+      return matchesSolution(context, ['blocked', 'killed', 'quarantined']);
+  }
+}
+
+export function calculateBaseScore(mission: SocMission): number {
+  const base = Math.max(0, mission.rewardScore * mission.difficulty);
+  return mission.missionClass === 'KillChainMission' ? base + 500 : base;
+}
+
+export function calculateMissionScore(
+  mission: SocMission,
+  attempts: number
+): number {
+  const base = calculateBaseScore(mission);
+  return attempts <= 4 ? Math.floor(base * 1.25) : base;
+}
+
+export function isMissionUnlocked(
+  missionOrder: number,
+  unlockedOrder: number,
+  isCompleted: boolean
+): boolean {
+  return isCompleted || missionOrder <= unlockedOrder;
+}
+
+export function autocompleteInput(
+  rawInput: string,
+  context: MissionRuntimeContext
+): string {
+  const trimmedStart = rawInput.trimStart();
+  if (!trimmedStart) return rawInput;
+
+  const pipeIdx = trimmedStart.lastIndexOf('|');
+  const prefixBeforeSegment =
+    pipeIdx >= 0 ? trimmedStart.slice(0, pipeIdx + 1) + ' ' : '';
+  const activeSegment =
+    pipeIdx >= 0 ? trimmedStart.slice(pipeIdx + 1).trimStart() : trimmedStart;
+
+  const endsWithSpace = /\s$/.test(activeSegment);
+  const parts = activeSegment.split(/\s+/).filter(Boolean);
+
+  if (parts.length === 0) return rawInput;
+
+  if (parts.length === 1 && !endsWithSpace) {
+    const partial = parts[0].toLowerCase();
+    const matches = AVAILABLE_COMMANDS.filter((c) => c.startsWith(partial));
+    if (matches.length === 1) {
+      return prefixBeforeSegment + matches[0] + ' ';
+    }
+    return rawInput;
+  }
+
+  const cmd = parts[0].toLowerCase();
+  const partialArg = endsWithSpace ? '' : parts[parts.length - 1];
+  const baseParts = endsWithSpace ? parts : parts.slice(0, -1);
+
+  if (['cat', 'ls', 'cd', 'sha256', 'quarantine', 'grep', 'head', 'tail', 'wc'].includes(cmd)) {
+    const matches = context.vfs.listEntriesForAutocomplete(partialArg);
+    if (matches.length === 1) {
+      return prefixBeforeSegment + [...baseParts, matches[0]].join(' ');
+    }
+  } else if (['scan', 'whois', 'block', 'unblock'].includes(cmd)) {
+    const ipSet = new Set<string>([
+      ...Object.keys(context.networkMap),
+      ...Object.keys(context.whois),
+      ...(context.mission.scenarioData.solution?.blocked ?? []),
+      ...Array.from(context.blockedIps),
+    ]);
+    const matches = Array.from(ipSet).filter((ip) => ip.startsWith(partialArg));
+    if (matches.length === 1) {
+      return prefixBeforeSegment + [...baseParts, matches[0]].join(' ');
+    }
+  } else if (cmd === 'kill') {
+    const matches = Object.keys(context.processes).filter((pid) =>
+      pid.startsWith(partialArg)
+    );
+    if (matches.length === 1) {
+      return prefixBeforeSegment + [...baseParts, matches[0]].join(' ');
+    }
+  }
+
+  return rawInput;
 }

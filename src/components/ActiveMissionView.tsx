@@ -1,411 +1,363 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import {
-  AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
-  Award,
-  BookOpen,
-  CheckCircle2,
-  Circle,
-  Eye,
-  EyeOff,
-  RotateCcw,
-  ShieldCheck,
-} from 'lucide-react';
-import { BADGE_DEFINITIONS } from '../data/badges';
-import { MISSIONS } from '../data/missions';
-import type { Mission, TerminalLine } from '../types/simulator';
-import { NetworkTopologyCard } from './NetworkTopologyCard';
-import { TerminalSidePanel } from './TerminalSidePanel';
-
-export interface LevelCompletionSummary {
-  score: number;
-  xpEarned: number;
-  xpDelta: number;
-  mistakes: number;
-  commandsUsed: number;
-  newlyUnlockedBadges: string[];
-}
+  type MissionRuntimeContext,
+  type PlayerSnapshot,
+  SOC_CONSTANTS,
+  type SocMission,
+  type TerminalLine,
+  type TerminalLineTone,
+} from '../types/simulator';
+import {
+  autocompleteInput,
+  buildMissionContext,
+  calculateMissionScore,
+  runCommand,
+  validateMissionStep,
+} from '../lib/gameLogic';
+import { UtopianBinaryBackground } from './UtopianBinaryBackground';
 
 interface ActiveMissionViewProps {
-  mission: Mission;
-  username: string;
-  terminalLines: TerminalLine[];
-  completedObjectiveIds: string[];
-  integrity: number;
-  mistakes: number;
-  completionSummary: LevelCompletionSummary | null;
-  onRunCommand: (command: string) => void;
-  onClearTerminal: () => void;
-  onBackToMissions: () => void;
-  onSelectMission: (missionId: number) => void;
-  onRetryMission: () => void;
+  player: PlayerSnapshot;
+  mission: SocMission;
+  onBack: () => void;
+  onCommandLogged: () => void;
+  onMissionCompleted: (
+    mission: SocMission,
+    scoreGain: number
+  ) => {
+    alreadyCompleted: boolean;
+    leveledUp: boolean;
+    newRank: string;
+    newLevel: number;
+    unlockedAchievements: Array<{ name: string; description: string }>;
+  };
+  onPlaySfx: (type: 'command' | 'success' | 'error' | 'complete') => void;
+}
+
+const TONE_CLASS: Record<TerminalLineTone, string> = {
+  text: 'text-[#F2F9FF]',
+  muted: 'text-[#B8D0E6]',
+  green: 'text-[#50FFBE]',
+  cyan: 'text-[#41E1FF]',
+  yellow: 'text-[#FFDB5F]',
+  red: 'text-[#FF6987]',
+  border: 'text-[#3E6C91]',
+};
+
+const QUICK_COMMANDS = ['help', 'ls -a', 'pwd', 'ps', 'netstat', 'status', 'hint', 'clear'];
+
+function createIntroLines(mission: SocMission): TerminalLine[] {
+  return [
+    {
+      id: 1,
+      text: `=== ${String(mission.order).padStart(2, '0')}. ${mission.missionName} ===`,
+      tone: 'cyan',
+    },
+    { id: 2, text: `SENARYO: ${mission.description}`, tone: 'text' },
+    { id: 3, text: `HEDEF  : ${mission.objective}`, tone: 'yellow' },
+    {
+      id: 4,
+      text: "Yardım için 'help', ipucu için 'hint', otomatik tamamlama için Tab, geri dönmek için ESC.",
+      tone: 'muted',
+    },
+    { id: 5, text: '-'.repeat(86), tone: 'border' },
+  ];
 }
 
 export function ActiveMissionView({
+  player,
   mission,
-  username,
-  terminalLines,
-  completedObjectiveIds,
-  integrity,
-  mistakes,
-  completionSummary,
-  onRunCommand,
-  onClearTerminal,
-  onBackToMissions,
-  onSelectMission,
-  onRetryMission,
+  onBack,
+  onCommandLogged,
+  onMissionCompleted,
+  onPlaySfx,
 }: ActiveMissionViewProps) {
-  const [revealedHints, setRevealedHints] = useState<Record<string, boolean>>({});
-  const [showCheatsheet, setShowCheatsheet] = useState(false);
+  const contextRef = useRef<MissionRuntimeContext>(
+    buildMissionContext(mission, player)
+  );
+  const lineIdRef = useRef<number>(10);
+  const attemptsRef = useRef<number>(0);
+  const solvedRef = useRef<boolean>(false);
+  const historyRef = useRef<string[]>([]);
+  const historyIdxRef = useRef<number>(0);
+  const outputRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const isFailed = integrity <= 0 && !completionSummary;
-  const isCompleted = Boolean(completionSummary);
-  const completedCount = mission.objectives.filter((o) =>
-    completedObjectiveIds.includes(o.id)
-  ).length;
+  const [lines, setLines] = useState<TerminalLine[]>(() =>
+    createIntroLines(mission)
+  );
+  const [pwd, setPwd] = useState<string>(() => contextRef.current.vfs.pwd);
+  const [input, setInput] = useState<string>('');
+  const [solved, setSolved] = useState<boolean>(false);
 
-  const integrityState =
-    integrity >= 80
-      ? { label: 'Nominal', tone: 'text-emerald-400', bar: 'bg-emerald-500' }
-      : integrity >= 45
-        ? { label: 'Uyarı', tone: 'text-amber-400', bar: 'bg-amber-500' }
-        : { label: 'Kritik', tone: 'text-red-400', bar: 'bg-red-500' };
+  // Sync latest player snapshot into context for `profile` / `inventory` commands
+  useEffect(() => {
+    contextRef.current.player = player;
+  }, [player]);
 
-  const nextMission = MISSIONS.find((m) => m.id === mission.id + 1);
+  // Reset terminal cleanly if mission changes
+  useEffect(() => {
+    contextRef.current = buildMissionContext(mission, player);
+    lineIdRef.current = 10;
+    attemptsRef.current = 0;
+    solvedRef.current = false;
+    historyRef.current = [];
+    historyIdxRef.current = 0;
+    setLines(createIntroLines(mission));
+    setPwd(contextRef.current.vfs.pwd);
+    setInput('');
+    setSolved(false);
+    inputRef.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mission.missionId]);
+
+  useEffect(() => {
+    if (outputRef.current) {
+      outputRef.current.scrollTop = outputRef.current.scrollHeight;
+    }
+  }, [lines]);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onBack();
+      } else if (e.key === 'PageUp' && outputRef.current) {
+        outputRef.current.scrollTop -= 240;
+      } else if (e.key === 'PageDown' && outputRef.current) {
+        outputRef.current.scrollTop += 240;
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [onBack]);
+
+  const appendLines = (text: string, tone: TerminalLineTone) => {
+    const split = text.split(/\r?\n/);
+    setLines((prev) => {
+      const additions: TerminalLine[] = split.map((ln) => ({
+        id: lineIdRef.current++,
+        text: ln,
+        tone,
+      }));
+      const next = [...prev, ...additions];
+      return next.length > SOC_CONSTANTS.MAX_BUFFER_LINES
+        ? next.slice(next.length - SOC_CONSTANTS.MAX_BUFFER_LINES)
+        : next;
+    });
+  };
+
+  const executeRawCommand = (rawValue: string) => {
+    const cleaned = rawValue.trim();
+    setInput('');
+    if (!cleaned) return;
+
+    const ctx = contextRef.current;
+    attemptsRef.current += 1;
+    historyRef.current.push(cleaned);
+    historyIdxRef.current = historyRef.current.length;
+    onCommandLogged();
+
+    const currentPwd = ctx.vfs.pwd;
+    appendLines(`${player.username}@soc:${currentPwd}$ ${cleaned}`, 'green');
+
+    const { cmd, output } = runCommand(cleaned, ctx);
+    setPwd(ctx.vfs.pwd);
+
+    if (output === '__CLEAR__') {
+      setLines([]);
+      onPlaySfx('command');
+      return;
+    }
+
+    if (output) {
+      const isError =
+        output.startsWith('Hata:') ||
+        output.startsWith('Tanınmayan komut') ||
+        output.includes('bulunamadı') ||
+        output.includes('Böyle bir');
+      appendLines(output, isError ? 'red' : 'text');
+      onPlaySfx(isError ? 'error' : 'command');
+    }
+
+    if (cmd && !solvedRef.current && validateMissionStep(mission, cmd, output, ctx)) {
+      solvedRef.current = true;
+      setSolved(true);
+      const scoreGain = calculateMissionScore(mission, attemptsRef.current);
+      const result = onMissionCompleted(mission, scoreGain);
+      onPlaySfx('complete');
+
+      if (!result.alreadyCompleted) {
+        appendLines('', 'text');
+        appendLines(
+          `[GÖREV TAMAMLANDI] +${mission.rewardXp} XP | +${scoreGain} Puan kazandınız!`,
+          'green'
+        );
+        if (mission.rewardItem) {
+          appendLines(
+            `[ENVANTER] Kazanılan Araç: ${mission.rewardItem}`,
+            'cyan'
+          );
+        }
+        if (result.leveledUp) {
+          appendLines(
+            `[TERFİ] Yeni Rütbeniz: ${result.newRank} (Seviye ${result.newLevel})`,
+            'cyan'
+          );
+        }
+        for (const ach of result.unlockedAchievements) {
+          appendLines(
+            `[ROZET AÇILDI] ${ach.name} — ${ach.description}`,
+            'yellow'
+          );
+        }
+      } else {
+        appendLines(
+          '[TEKRAR TAMAMLANDI] Bu görevi daha önce tamamlamıştınız.',
+          'cyan'
+        );
+      }
+
+      appendLines(
+        "Görev listesine dönmek için sağ üstteki butona tıklayın veya ESC'ye basın.",
+        'yellow'
+      );
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    executeRawCommand(input);
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (historyRef.current.length === 0) return;
+      historyIdxRef.current = Math.max(0, historyIdxRef.current - 1);
+      setInput(historyRef.current[historyIdxRef.current] ?? '');
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (historyRef.current.length === 0) return;
+      historyIdxRef.current = Math.min(
+        historyRef.current.length,
+        historyIdxRef.current + 1
+      );
+      setInput(historyRef.current[historyIdxRef.current] ?? '');
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      const completed = autocompleteInput(input, contextRef.current);
+      setInput(completed);
+    }
+  };
 
   return (
-    <div className="space-y-5">
-      {/* Top Breadcrumb & Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={onBackToMissions}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#111827] px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-slate-700 hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            Tüm Seviyeler
-          </button>
-          <span className="text-xs text-slate-400 truncate">
-            {mission.chapterTitle} / <span className="font-mono text-slate-200">{mission.code}</span>
-          </span>
-        </div>
+    <div className="relative flex min-h-screen w-full flex-col overflow-hidden px-4 py-4 sm:px-5">
+      <UtopianBinaryBackground intensity="workspace" />
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowCheatsheet((v) => !v)}
-            aria-expanded={showCheatsheet}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#111827] px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-sky-500/50 hover:text-sky-300 transition-colors whitespace-nowrap"
-          >
-            <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Komut Rehberi</span>
-          </button>
-          <button
-            type="button"
-            onClick={onRetryMission}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#111827] px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-slate-700 hover:text-slate-100 transition-colors whitespace-nowrap"
-          >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Sıfırla</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Collapsible CLI Command Reference Drawer */}
-      {showCheatsheet && (
-        <section
-          aria-label="Komut Rehberi"
-          className="rounded-xl border border-slate-800 bg-[#111827] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono"
-        >
-          <div>
-            <p className="font-sans font-semibold text-slate-200 mb-1">Keşif ve Analiz</p>
-            <p className="text-slate-400">nmap [ip] · ls · cat &lt;dosya&gt;</p>
-            <p className="text-slate-400">grep &lt;kelime&gt; &lt;dosya&gt; · ps · netstat</p>
-          </div>
-          <div>
-            <p className="font-sans font-semibold text-slate-200 mb-1">Ağ Savunması</p>
-            <p className="text-slate-400">ufw deny &lt;ip&gt; · close-port &lt;port&gt;</p>
-            <p className="text-slate-400">isolate &lt;ip&gt; · sinkhole &lt;domain&gt;</p>
-          </div>
-          <div>
-            <p className="font-sans font-semibold text-slate-200 mb-1">Sistem & Yama</p>
-            <p className="text-slate-400">kill &lt;pid&gt; · revoke &lt;hesap/key&gt;</p>
-            <p className="text-slate-400">patch &lt;hedef&gt; · rate-limit &lt;yol&gt;</p>
-          </div>
-          <div>
-            <p className="font-sans font-semibold text-slate-200 mb-1">Sızma Testi & Kripto</p>
-            <p className="text-slate-400">bruteforce &lt;kullanıcı&gt; · exploit &lt;hedef&gt;</p>
-            <p className="text-slate-400">decrypt [dosya] · whois / trace &lt;ip&gt;</p>
-          </div>
-        </section>
-      )}
-
-      {/* Main Two-Column Cyber CLI Stage */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Column: Mission Brief, Integrity, Live Network Topology & CLI Objective Chain */}
-        <div className="lg:col-span-5 space-y-4">
-          {/* Brief & Integrity */}
-          <section className="rounded-xl border border-slate-800 bg-[#111827] p-5 space-y-4">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400">
-                <span className="font-mono text-sky-400">{mission.code}</span>
-                <span aria-hidden="true">·</span>
-                <span
-                  className={
-                    mission.role === 'Sızma Testi (Red Team)'
-                      ? 'text-amber-400 font-medium'
-                      : 'text-sky-300 font-medium'
-                  }
-                >
-                  {mission.role}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{mission.difficulty}</span>
-                <span aria-hidden="true">·</span>
-                <span className="tabular-nums">+{mission.xpReward} XP</span>
-              </div>
-              <h1 className="text-lg sm:text-xl font-bold text-slate-50 tracking-tight">
-                {String(mission.id).padStart(2, '0')}. {mission.title}
-              </h1>
-              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                {mission.briefing}
-              </p>
-            </div>
-
-            {/* Integrity Meter */}
-            <div className="rounded-lg border border-slate-800 bg-[#0B111E] p-3">
-              <div className="flex items-center justify-between gap-3 text-xs mb-1.5">
-                <span className="text-slate-400 whitespace-nowrap">Sistem Bütünlüğü</span>
-                <span className={`font-semibold tabular-nums whitespace-nowrap ${integrityState.tone}`}>
-                  %{integrity} · {integrityState.label}
-                </span>
-              </div>
-              <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-300 ${integrityState.bar}`}
-                  style={{ width: `${Math.max(0, integrity)}%` }}
-                />
-              </div>
-              <p className="mt-1.5 text-[11px] text-slate-500 tabular-nums">
-                Hedefler: {completedCount}/{mission.objectives.length} · Kritik Hata: {mistakes}
-              </p>
-            </div>
-
-            {/* Live Network Topology */}
-            <NetworkTopologyCard
-              mission={mission}
-              completedCount={completedCount}
-              totalCount={mission.objectives.length}
-              isCompleted={isCompleted}
-              isFailed={isFailed}
-            />
-          </section>
-
-          {/* Completion / Failure Status Banner OR CLI Objectives Checklist */}
-          {isFailed ? (
-            <section
-              aria-label="Görev Başarısız"
-              className="rounded-xl border border-red-500/40 bg-[#111827] p-5 space-y-4"
-            >
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="h-6 w-6 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
-                <div>
-                  <h2 className="text-base font-bold text-red-300">
-                    Sistem Bütünlüğü Çöktü — Operasyon Başarısız
-                  </h2>
-                  <p className="mt-1 text-xs text-slate-300 leading-relaxed">
-                    Yanlış kritik servislere yapılan müdahaleler üretim altyapısını devre dışı
-                    bıraktı. Seviyeyi yeniden başlatıp kayıtları inceleyerek tekrar dene.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onRetryMission}
-                className="w-full rounded-lg bg-red-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-red-400 transition-colors"
-              >
-                Seviyeyi Yeniden Başlat
-              </button>
-            </section>
-          ) : completionSummary ? (
-            <section
-              aria-label="Görev Tamamlandı Özeti"
-              className="rounded-xl border border-emerald-500/40 bg-[#111827] p-5 space-y-4"
-            >
-              <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 shrink-0">
-                  <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-                </div>
-                <div>
-                  <h2 className="text-base font-bold text-slate-50">
-                    Operasyon Başarıyla Tamamlandı
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-300">
-                    Tüm komut satırı hedefleri doğrulandı ve ilerleme kaydedildi.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5">
-                <div className="rounded-lg border border-slate-800 bg-[#0B111E] p-3">
-                  <p className="text-[11px] text-slate-400">Bütünlük</p>
-                  <p className="mt-0.5 text-base font-bold text-emerald-400 tabular-nums">
-                    %{completionSummary.score}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-slate-800 bg-[#0B111E] p-3">
-                  <p className="text-[11px] text-slate-400">Kazanılan</p>
-                  <p className="mt-0.5 text-base font-bold text-sky-400 tabular-nums">
-                    +{completionSummary.xpEarned} XP
-                  </p>
-                </div>
-                <div className="rounded-lg border border-slate-800 bg-[#0B111E] p-3">
-                  <p className="text-[11px] text-slate-400">Hata</p>
-                  <p className="mt-0.5 text-base font-bold text-slate-100 tabular-nums">
-                    {completionSummary.mistakes}
-                  </p>
-                </div>
-              </div>
-
-              {completionSummary.newlyUnlockedBadges.length > 0 && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-3 space-y-1">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
-                    <Award className="h-3.5 w-3.5" aria-hidden="true" />
-                    Yeni Rozet Açıldı
-                  </div>
-                  <p className="text-xs text-slate-200">
-                    {completionSummary.newlyUnlockedBadges
-                      .map((id) => BADGE_DEFINITIONS.find((b) => b.id === id)?.name ?? id)
-                      .join(', ')}
-                  </p>
-                </div>
-              )}
-
-              <div className="flex flex-wrap gap-2.5 pt-1">
-                {nextMission && (
-                  <button
-                    type="button"
-                    onClick={() => onSelectMission(nextMission.id)}
-                    className="flex-1 inline-flex items-center justify-center gap-2 rounded-lg bg-sky-500 px-4 py-2.5 text-sm font-semibold text-slate-950 hover:bg-sky-400 transition-colors whitespace-nowrap"
-                  >
-                    <span>Sonraki Seviye: {nextMission.code}</span>
-                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onBackToMissions}
-                  className="rounded-lg border border-slate-700 bg-[#0B111E] px-4 py-2.5 text-xs font-medium text-slate-200 hover:border-slate-600 transition-colors whitespace-nowrap"
-                >
-                  Seviye Listesi
-                </button>
-              </div>
-            </section>
-          ) : null}
-
-          {/* Active CLI Objectives List */}
-          <section
-            aria-label="Komut Satırı Operasyon Hedefleri"
-            className="rounded-xl border border-slate-800 bg-[#111827] p-5 space-y-3"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-100">
-                Komut Satırı Görev Zinciri
-              </h2>
-              <span className="font-mono text-xs text-sky-400 tabular-nums">
-                {completedCount}/{mission.objectives.length}
+      <div className="relative z-10 mx-auto flex h-[calc(100vh-32px)] min-h-[580px] w-full max-w-[1200px] flex-col gap-3">
+        {/* Top Bar matching TerminalScene top_bar */}
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-[#3E6C91] bg-[#0B2642]/92 px-4 py-2.5 shadow-lg">
+          <div className="min-w-0">
+            <h1 className="truncate text-[17px] font-bold text-[#41E1FF] sm:text-[19px]">
+              {String(mission.order).padStart(2, '0')}. {mission.missionName}
+              <span className="mx-2 text-[#3E6C91]">|</span>
+              <span className="font-semibold text-[#F2F9FF] tabular-nums">
+                {player.rank} ({player.experience} XP • {player.score} Puan)
               </span>
+            </h1>
+          </div>
+
+          <button
+            type="button"
+            onClick={onBack}
+            className="flex h-9 shrink-0 items-center gap-1.5 rounded-md border border-[#3E6C91] bg-[#3E6C91] px-4 text-xs font-semibold tracking-wide text-[#F2F9FF] transition-colors hover:bg-[#4F7EA3]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            GÖREV LİSTESİNE DÖN
+          </button>
+        </header>
+
+        {/* Main Terminal Container matching TerminalScene _term_rect */}
+        <main
+          className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border-2 border-[#3E6C91] bg-[#030E1E]/95 p-3 shadow-2xl sm:p-4"
+          onClick={() => {
+            const selection = window.getSelection();
+            if (!selection || selection.toString().length === 0) {
+              inputRef.current?.focus();
+            }
+          }}
+        >
+          {/* Output Buffer */}
+          <div
+            ref={outputRef}
+            data-testid="terminal-output"
+            className="min-h-0 flex-1 overflow-y-auto pr-2 font-mono text-[14px] leading-[1.65] sm:text-[15px]"
+          >
+            {lines.map((line) => (
+              <div
+                key={line.id}
+                className={`whitespace-pre-wrap break-words ${TONE_CLASS[line.tone]}`}
+              >
+                {line.text || '\u00A0'}
+              </div>
+            ))}
+          </div>
+
+          {/* Subtle Quick Helper Bar */}
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#1A3550] pt-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {QUICK_COMMANDS.map((quick) => (
+                <button
+                  key={quick}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    executeRawCommand(quick);
+                    inputRef.current?.focus();
+                  }}
+                  className="rounded border border-[#2D4B6A] bg-[#0B2642]/75 px-2 py-0.5 font-mono text-[11px] text-[#B8D0E6] transition-colors hover:border-[#41E1FF] hover:text-[#41E1FF]"
+                >
+                  {quick}
+                </button>
+              ))}
             </div>
 
-            <ol className="space-y-2.5">
-              {mission.objectives.map((obj, idx) => {
-                const done = completedObjectiveIds.includes(obj.id);
-                const hintOpen = Boolean(revealedHints[obj.id]);
-                return (
-                  <li
-                    key={obj.id}
-                    className={`rounded-lg border p-3 transition-colors ${
-                      done
-                        ? 'border-emerald-500/30 bg-emerald-950/15'
-                        : 'border-slate-800 bg-[#0B111E]'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        {done ? (
-                          <CheckCircle2
-                            className="h-4 w-4 mt-0.5 text-emerald-400 shrink-0"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Circle
-                            className="h-4 w-4 mt-0.5 text-slate-600 shrink-0"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <div className="min-w-0 space-y-0.5">
-                          <p className="text-[11px] font-mono text-slate-500">
-                            {idx + 1}. {obj.phase}
-                          </p>
-                          <p
-                            className={`text-xs leading-snug ${
-                              done ? 'text-emerald-200 line-through decoration-emerald-500/50' : 'text-slate-200'
-                            }`}
-                          >
-                            {obj.label}
-                          </p>
-                        </div>
-                      </div>
+            {solved && (
+              <span className="text-xs font-semibold text-[#50FFBE]">
+                Görev çözüldü ✓
+              </span>
+            )}
+          </div>
 
-                      {!done && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setRevealedHints((prev) => ({
-                              ...prev,
-                              [obj.id]: !prev[obj.id],
-                            }))
-                          }
-                          aria-label={`${idx + 1}. hedef komut ipucunu ${hintOpen ? 'gizle' : 'göster'}`}
-                          className="inline-flex items-center gap-1 rounded border border-slate-800 px-2 py-1 text-[11px] text-slate-400 hover:border-sky-500/50 hover:text-sky-300 shrink-0 whitespace-nowrap"
-                        >
-                          {hintOpen ? (
-                            <EyeOff className="h-3 w-3" aria-hidden="true" />
-                          ) : (
-                            <Eye className="h-3 w-3" aria-hidden="true" />
-                          )}
-                          <span>İpucu</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {hintOpen && !done && (
-                      <div className="mt-2 rounded bg-[#090D16] border border-slate-800/80 px-2.5 py-1.5 font-mono text-[11px] text-amber-300">
-                        Örnek komut: {obj.hint}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-        </div>
-
-        {/* Right Column: Primary Interactive Command-Line Console */}
-        <div className="lg:col-span-7">
-          <TerminalSidePanel
-            variant="embedded"
-            mission={mission}
-            username={username}
-            lines={terminalLines}
-            completedObjectiveIds={completedObjectiveIds}
-            onRunCommand={onRunCommand}
-            onClear={onClearTerminal}
-            disabled={isFailed}
-          />
-        </div>
+          {/* Prompt Bar matching TerminalScene prompt input */}
+          <form
+            onSubmit={handleSubmit}
+            className="mt-2.5 flex h-10 shrink-0 items-center rounded-md border-l-[3px] border-[#50FFBE] bg-[#0B283C] px-3 font-mono text-[14px] sm:text-[15px]"
+          >
+            <label
+              htmlFor="soc-terminal-input"
+              className="mr-2 shrink-0 select-none font-semibold text-[#50FFBE]"
+            >
+              {player.username}@soc:{pwd}$
+            </label>
+            <input
+              ref={inputRef}
+              id="soc-terminal-input"
+              type="text"
+              autoFocus
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleInputKeyDown}
+              placeholder="Komut yazın (ör: help, ls, cat welcome.txt)"
+              className="w-full min-w-0 bg-transparent font-mono text-[#50FFBE] placeholder-[#3E6C91] outline-none caret-[#50FFBE]"
+            />
+          </form>
+        </main>
       </div>
     </div>
   );

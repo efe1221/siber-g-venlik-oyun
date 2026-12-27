@@ -1,284 +1,341 @@
-import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Play, RotateCcw, Search } from 'lucide-react';
-import { BADGE_DEFINITIONS } from '../data/badges';
-import { MISSIONS } from '../data/missions';
-import { getRankForXp } from '../lib/gameLogic';
-import type { Mission, MissionCategory, OperatorProfile } from '../types/simulator';
+import { useEffect, useState } from 'react';
+import { Lock, Award, LogOut, Volume2, VolumeX, Play, CheckCircle2 } from 'lucide-react';
+import {
+  type PlayerSnapshot,
+  SOC_CONSTANTS,
+  type SocMission,
+} from '../types/simulator';
+import { isMissionUnlocked } from '../lib/gameLogic';
+import { UtopianBinaryBackground } from './UtopianBinaryBackground';
 
 interface MissionDirectoryProps {
-  profile: OperatorProfile;
-  activeMissionId: number;
-  onSelectMission: (missionId: number) => void;
+  player: PlayerSnapshot;
+  missions: SocMission[];
+  soundEnabled: boolean;
+  trackIndex: number;
+  onSelectMission: (missionId: string) => void;
+  onOpenProfile: () => void;
+  onLogout: () => void;
+  onToggleMute: () => void;
+  onSelectTrack: (index: number) => void;
+  onNextTrack: () => void;
 }
 
-const CATEGORIES: Array<'Tümü' | MissionCategory> = [
-  'Tümü',
-  'Ağ Güvenliği',
-  'Kayıt Analizi',
-  'Uygulama Güvenliği',
-  'Olay Müdahalesi',
-];
-
 export function MissionDirectory({
-  profile,
-  activeMissionId,
+  player,
+  missions,
+  soundEnabled,
+  trackIndex,
   onSelectMission,
+  onOpenProfile,
+  onLogout,
+  onToggleMute,
+  onSelectTrack,
+  onNextTrack,
 }: MissionDirectoryProps) {
-  const [selectedCategory, setSelectedCategory] = useState<'Tümü' | MissionCategory>('Tümü');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState<number>(() =>
+    player.unlockedOrder > SOC_CONSTANTS.MISSIONS_PER_PAGE ? 1 : 0
+  );
 
-  const completedCount = Object.keys(profile.completedMissions).length;
-  const badgeCount = Object.keys(profile.unlockedBadges).length;
-  const rankInfo = getRankForXp(profile.xp);
-
-  const filteredMissions = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return MISSIONS.filter((m) => {
-      if (selectedCategory !== 'Tümü' && m.category !== selectedCategory) return false;
-      if (!q) return true;
-      return (
-        m.title.toLowerCase().includes(q) ||
-        m.code.toLowerCase().includes(q) ||
-        m.category.toLowerCase().includes(q) ||
-        m.briefing.toLowerCase().includes(q)
-      );
-    });
-  }, [selectedCategory, searchQuery]);
-
-  const chapters = useMemo(() => {
-    const map = new Map<number, { title: string; missions: Mission[] }>();
-    for (const m of filteredMissions) {
-      const existing = map.get(m.chapter);
-      if (existing) {
-        existing.missions.push(m);
-      } else {
-        map.set(m.chapter, { title: m.chapterTitle, missions: [m] });
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+        return;
       }
-    }
-    return Array.from(map.entries()).sort((a, b) => a[0] - b[0]);
-  }, [filteredMissions]);
+      if (e.key === 'm' || e.key === 'M') {
+        onToggleMute();
+      } else if (e.key === 'n' || e.key === 'N') {
+        onNextTrack();
+      } else if (e.key === 'p' || e.key === 'P') {
+        onOpenProfile();
+      } else if (e.key === '2' || e.key === 'ArrowRight' || e.key === 'PageDown') {
+        setPage(1);
+      } else if (e.key === '1' || e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        setPage(0);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onNextTrack, onOpenProfile, onToggleMute]);
 
-  const difficultyTone = (difficulty: Mission['difficulty']) => {
-    switch (difficulty) {
-      case 'Başlangıç':
-        return 'text-emerald-400';
-      case 'Orta':
-        return 'text-sky-400';
-      case 'İleri':
-        return 'text-amber-400';
-      case 'Kritik':
-        return 'text-red-400';
-    }
-  };
+  const start = page * SOC_CONSTANTS.MISSIONS_PER_PAGE;
+  const visibleMissions = missions.slice(
+    start,
+    start + SOC_CONSTANTS.MISSIONS_PER_PAGE
+  );
+
+  const xpRatio = Math.min(
+    100,
+    Math.max(0, (player.experience / SOC_CONSTANTS.MAX_XP_DISPLAY) * 100)
+  );
 
   return (
-    <div className="space-y-8">
-      {/* Summary Stats Strip */}
-      <section aria-label="Operatör özeti" className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
-          <p className="text-xs text-slate-400">Tamamlanan Görev</p>
-          <p className="mt-1.5 text-2xl font-semibold text-slate-50 tabular-nums">
-            {completedCount} <span className="text-sm font-normal text-slate-500">/ {MISSIONS.length}</span>
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
-          <p className="text-xs text-slate-400">Toplam Deneyim</p>
-          <p className="mt-1.5 text-2xl font-semibold text-sky-400 tabular-nums">
-            {profile.xp} <span className="text-sm font-normal text-slate-500">XP</span>
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
-          <p className="text-xs text-slate-400">Mevcut Rütbe</p>
-          <p className="mt-1.5 text-base font-semibold text-slate-100 truncate">
-            {rankInfo.current.title}
-          </p>
-        </div>
-        <div className="rounded-xl border border-slate-800 bg-[#111827] p-4">
-          <p className="text-xs text-slate-400">Açılan Rozet</p>
-          <p className="mt-1.5 text-2xl font-semibold text-slate-50 tabular-nums">
-            {badgeCount}{' '}
-            <span className="text-sm font-normal text-slate-500">/ {BADGE_DEFINITIONS.length}</span>
-          </p>
-        </div>
-      </section>
+    <div className="relative min-h-screen w-full overflow-x-hidden px-4 py-5 sm:px-6 lg:px-8">
+      <UtopianBinaryBackground intensity="workspace" />
 
-      {/* Filters & Search Toolbar */}
-      <section className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
-        <div
-          role="tablist"
-          aria-label="Görev kategorisi filtresi"
-          className="flex items-center gap-1 overflow-x-auto rounded-lg bg-[#0B111E] p-1 border border-slate-800"
-        >
-          {CATEGORIES.map((category) => {
-            const active = selectedCategory === category;
-            return (
-              <button
-                key={category}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setSelectedCategory(category)}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-slate-800 text-slate-50'
-                    : 'text-slate-400 hover:text-slate-200'
+      <div className="relative z-10 mx-auto flex w-full max-w-[1200px] flex-col gap-4">
+        {/* Top Analyst Bar — matches OperationsScene header_rect */}
+        <header className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-[#3E6C91] bg-[#0B2642]/94 px-5 py-3 shadow-lg">
+          <div className="flex flex-col">
+            <span className="text-sm font-bold tracking-wide text-[#41E1FF]">
+              ANALİST: {player.username}
+            </span>
+            <span className="text-xs text-[#B8D0E6]">
+              RÜTBE: {player.rank}
+            </span>
+          </div>
+
+          <div className="text-sm font-medium text-[#F2F9FF] tabular-nums">
+            XP: <span className="text-[#41E1FF]">{player.experience}</span>
+            <span className="mx-3 text-[#3E6C91]">|</span>
+            PUAN: <span className="text-[#50FFBE]">{player.score}</span>
+            <span className="mx-3 text-[#3E6C91]">|</span>
+            TAMAMLANAN:{' '}
+            <span className="text-[#FFDB5F]">
+              {player.completedMissions.length}/{SOC_CONSTANTS.TOTAL_MISSIONS}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onOpenProfile}
+              className="flex h-9 items-center gap-1.5 rounded-md border border-[#41E1FF] bg-[#1A242E] px-4 text-xs font-semibold tracking-wide text-[#41E1FF] transition-colors hover:bg-[#243848]"
+            >
+              <Award className="h-3.5 w-3.5" />
+              PROFİL &amp; ROZET
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="flex h-9 items-center gap-1.5 rounded-md border border-transparent bg-[#55243B] px-4 text-xs font-semibold tracking-wide text-white transition-colors hover:border-white/70 hover:bg-[#943049]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              OTURUMU KAPAT
+            </button>
+          </div>
+        </header>
+
+        {/* Sub-toolbar: Title, Page Tabs, Track Buttons */}
+        <section className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-4">
+              <h1 className="text-[20px] font-bold tracking-[0.04em] text-[#F2F9FF]">
+                OPERASYON MERKEZİ
+              </h1>
+
+              <div className="flex items-center gap-2" role="tablist" aria-label="Görev sayfaları">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={page === 0}
+                  onClick={() => setPage(0)}
+                  className={`h-8 rounded-md border px-3.5 text-xs font-semibold tracking-wide transition-colors ${
+                    page === 0
+                      ? 'border-[#41E1FF] bg-[#113D54] text-[#41E1FF]'
+                      : 'border-[#3E6C91] bg-[#0D2238] text-[#B8D0E6] hover:bg-[#153552]'
+                  }`}
+                >
+                  01-10 TEMEL
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={page === 1}
+                  onClick={() => setPage(1)}
+                  className={`h-8 rounded-md border px-3.5 text-xs font-semibold tracking-wide transition-colors ${
+                    page === 1
+                      ? 'border-[#FFDB5F] bg-[#113D54] text-[#FFDB5F]'
+                      : 'border-[#3E6C91] bg-[#0D2238] text-[#B8D0E6] hover:bg-[#153552]'
+                  }`}
+                >
+                  11-20 ZOR
+                </button>
+              </div>
+            </div>
+
+            {/* 3 Audio Track Buttons matching AudioController.TRACK_LABELS */}
+            <div className="flex flex-wrap items-center gap-2">
+              {SOC_CONSTANTS.TRACK_LABELS.map((label, idx) => {
+                const active = trackIndex === idx;
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => onSelectTrack(idx)}
+                    aria-pressed={active}
+                    className={`h-8 rounded-md border px-3 text-[11px] font-semibold tracking-wide transition-colors ${
+                      active
+                        ? 'border-[#41E1FF] bg-[#22303A] text-[#41E1FF]'
+                        : 'border-[#3E6C91] bg-[#0D2238] text-[#B8D0E6] hover:bg-[#153552]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* XP Progress Bar + Mute Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="w-full max-w-[640px]">
+              <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-[#41E1FF] tabular-nums">
+                <span>
+                  XP İLERLEMESİ&nbsp;&nbsp;{player.experience} /{' '}
+                  {SOC_CONSTANTS.MAX_XP_DISPLAY}
+                </span>
+                <span className="text-[#B8D0E6]">{Math.round(xpRatio)}%</span>
+              </div>
+              <div className="h-[7px] w-full overflow-hidden rounded-full bg-[#262D36]">
+                <div
+                  className="h-full rounded-full bg-[#41E1FF] transition-all duration-500"
+                  style={{ width: `${xpRatio}%` }}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={soundEnabled ? 'Sesi kapat' : 'Sesi aç'}
+              className="flex items-center gap-2 rounded-md border border-[#3E6C91]/60 bg-[#0B2642]/80 px-3 py-1.5 text-xs font-medium text-[#B8D0E6] transition-colors hover:border-[#41E1FF] hover:text-[#F2F9FF]"
+            >
+              <span>{soundEnabled ? 'SES (M):' : 'SESSİZ (M):'}</span>
+              <span
+                className={`flex h-5 w-5 items-center justify-center rounded-full ${
+                  soundEnabled
+                    ? 'bg-[#50FFBE] text-[#030C1E]'
+                    : 'bg-[#FF6987] text-[#030C1E]'
                 }`}
               >
-                {category}
+                {soundEnabled ? (
+                  <Volume2 className="h-3 w-3" />
+                ) : (
+                  <VolumeX className="h-3 w-3" />
+                )}
+              </span>
+            </button>
+          </div>
+        </section>
+
+        {/* 2-Column Mission Card Grid (10 per page) */}
+        <main className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {visibleMissions.map((mission) => {
+            const isCompleted = player.completedMissions.includes(mission.missionId);
+            const isUnlocked = isMissionUnlocked(
+              mission.order,
+              player.unlockedOrder,
+              isCompleted
+            );
+            const isHardTier = mission.order > 10;
+
+            const accentColor = isCompleted
+              ? '#50FFBE'
+              : isUnlocked
+                ? isHardTier
+                  ? '#FFDB5F'
+                  : '#41E1FF'
+                : '#2D4B6A';
+
+            const statusBadge = isCompleted
+              ? 'TAMAMLANDI'
+              : isUnlocked
+                ? 'AÇIK - OYNA'
+                : 'KİLİTLİ';
+
+            const cardClasses = isCompleted
+              ? 'border-2 border-[#50FFBE] bg-[#0B2642]/93 hover:bg-[#184868]'
+              : isUnlocked
+                ? isHardTier
+                  ? 'border-2 border-[#FFDB5F] bg-[#0B2642]/93 hover:border-[#FFE88F] hover:bg-[#184868]'
+                  : 'border-2 border-[#41E1FF] bg-[#0B2642]/93 hover:border-[#69D7FF] hover:bg-[#184868]'
+                : 'border border-[#2D4B6A] bg-[#0C203A]/84 opacity-90';
+
+            return (
+              <button
+                key={mission.missionId}
+                type="button"
+                disabled={!isUnlocked}
+                onClick={() => isUnlocked && onSelectMission(mission.missionId)}
+                className={`group relative flex min-h-[108px] w-full items-start gap-3.5 rounded-lg p-3.5 text-left transition-all duration-150 ${cardClasses} ${
+                  isUnlocked ? 'hover:-translate-y-0.5 hover:shadow-[0_0_20px_rgba(65,225,255,0.16)]' : ''
+                }`}
+              >
+                {/* Hover left highlight bar matching OperationsScene */}
+                {isUnlocked && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-2 left-1.5 top-2 w-[4px] rounded-full bg-[#B4EBFF] opacity-0 transition-opacity group-hover:opacity-100"
+                  />
+                )}
+
+                {/* Order Number Box */}
+                <div
+                  className="flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-lg border text-[20px] font-bold tabular-nums"
+                  style={{
+                    borderColor: accentColor,
+                    backgroundColor: isUnlocked ? '#0F3850' : '#12283F',
+                    color: isUnlocked
+                      ? isHardTier
+                        ? '#FFDB5F'
+                        : '#41E1FF'
+                      : '#8FAAC8',
+                  }}
+                >
+                  {String(mission.order).padStart(2, '0')}
+                </div>
+
+                {/* Card Copy */}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2
+                      className={`truncate text-[16px] font-bold ${
+                        isUnlocked ? 'text-[#F2F9FF]' : 'text-[#B8D0E6]'
+                      }`}
+                    >
+                      {mission.missionName}
+                    </h2>
+                    {isCompleted ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[#50FFBE]" />
+                    ) : isUnlocked ? (
+                      <Play
+                        className="h-4 w-4 shrink-0 opacity-75 transition-opacity group-hover:opacity-100"
+                        style={{ color: accentColor }}
+                      />
+                    ) : (
+                      <Lock className="h-4 w-4 shrink-0 text-[#8FAAC8]" />
+                    )}
+                  </div>
+
+                  <p
+                    className="mt-0.5 text-xs font-semibold tabular-nums"
+                    style={{
+                      color: isCompleted
+                        ? '#50FFBE'
+                        : isUnlocked
+                          ? isHardTier
+                            ? '#FFDB5F'
+                            : '#41E1FF'
+                          : '#A1B7CF',
+                    }}
+                  >
+                    {statusBadge}&nbsp;&nbsp;|&nbsp;&nbsp;+{mission.rewardXp}{' '}
+                    XP&nbsp;&nbsp;|&nbsp;&nbsp;Zorluk {mission.difficulty}/5
+                  </p>
+
+                  <div className="my-2 h-px w-full bg-[#2B455D]" />
+
+                  <p className="line-clamp-1 text-xs text-[#B8D0E6]">
+                    {mission.description}
+                  </p>
+                </div>
               </button>
             );
           })}
-        </div>
-
-        <div className="relative w-full md:w-64 shrink-0">
-          <label htmlFor="mission-search" className="sr-only">
-            Görev ara
-          </label>
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500"
-            aria-hidden="true"
-          />
-          <input
-            id="mission-search"
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Görev kodu veya başlık ara..."
-            className="w-full rounded-lg border border-slate-800 bg-[#0B111E] pl-9 pr-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-          />
-        </div>
-      </section>
-
-      {/* Mission Chapters */}
-      {chapters.length === 0 ? (
-        <div className="rounded-xl border border-slate-800 bg-[#111827] p-10 text-center">
-          <p className="text-base font-medium text-slate-200">
-            Arama kriterine uygun görev bulunamadı.
-          </p>
-          <p className="mt-1 text-sm text-slate-400">
-            Farklı bir kategori seçebilir veya arama metnini temizleyebilirsin.
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedCategory('Tümü');
-              setSearchQuery('');
-            }}
-            className="mt-4 rounded-lg border border-slate-700 px-4 py-2 text-sm font-medium text-slate-200 hover:border-sky-500/60 hover:text-sky-300 transition-colors"
-          >
-            Filtreleri Sıfırla
-          </button>
-        </div>
-      ) : (
-        <div className="space-y-8">
-          {chapters.map(([chapterNum, group]) => (
-            <section key={chapterNum} aria-labelledby={`chapter-heading-${chapterNum}`}>
-              <div className="flex items-baseline justify-between mb-3">
-                <h2
-                  id={`chapter-heading-${chapterNum}`}
-                  className="text-lg font-semibold text-slate-100"
-                >
-                  {group.title}
-                </h2>
-                <span className="text-xs text-slate-400 tabular-nums">
-                  {group.missions.filter((m) => Boolean(profile.completedMissions[m.id])).length} /{' '}
-                  {group.missions.length} tamamlandı
-                </span>
-              </div>
-
-              <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-[#111827] overflow-hidden">
-                {group.missions.map((mission) => {
-                  const record = profile.completedMissions[mission.id];
-                  const isCurrent = mission.id === activeMissionId;
-                  return (
-                    <div
-                      key={mission.id}
-                      className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 transition-colors hover:bg-slate-800/35 ${
-                        isCurrent ? 'bg-sky-950/20' : ''
-                      }`}
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex items-center gap-2.5 flex-wrap">
-                          <span className="font-mono text-xs font-medium text-slate-400 tabular-nums">
-                            {String(mission.id).padStart(2, '0')}.
-                          </span>
-                          <h3 className="text-sm sm:text-base font-semibold text-slate-100">
-                            {mission.title}
-                          </h3>
-                          {record && (
-                            <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
-                              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              Tamamlandı ({record.score}%)
-                            </span>
-                          )}
-                          {!record && isCurrent && (
-                            <span className="text-xs font-medium text-sky-400">
-                              Aktif Seçili
-                            </span>
-                          )}
-                        </div>
-
-                        <p className="text-xs sm:text-sm text-slate-400 line-clamp-2 max-w-2xl">
-                          {mission.briefing}
-                        </p>
-
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 pt-0.5">
-                          <span className="font-mono text-slate-400">{mission.code}</span>
-                          <span aria-hidden="true">·</span>
-                          <span
-                            className={
-                              mission.role === 'Sızma Testi (Red Team)'
-                                ? 'text-amber-400'
-                                : 'text-sky-300'
-                            }
-                          >
-                            {mission.role}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{mission.category}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className={difficultyTone(mission.difficulty)}>
-                            {mission.difficulty}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span className="tabular-nums text-slate-300">
-                            {mission.objectives.length} CLI Adımı · +{mission.xpReward} XP
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onSelectMission(mission.id)}
-                          aria-label={`${mission.title} görevini aç`}
-                          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                            record
-                              ? 'border border-slate-700 bg-[#0B111E] text-slate-200 hover:border-sky-500/60 hover:text-sky-300'
-                              : 'bg-sky-500 text-slate-950 hover:bg-sky-400'
-                          }`}
-                        >
-                          {record ? (
-                            <>
-                              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                              Tekrar Oyna
-                            </>
-                          ) : (
-                            <>
-                              <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                              Görevi Başlat
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          ))}
-        </div>
-      )}
+        </main>
+      </div>
     </div>
   );
 }

@@ -1,74 +1,73 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  loginDemoOperator,
-  loginOperator,
-  logoutOperator,
-  registerOperator,
-  resetOperatorProgress,
-  restoreActiveSession,
-  type StorageLike,
+  incrementCommandCount,
+  loginOrRegister,
+  saveMissionProgress,
+  savePlayerSettings,
 } from './database';
 
-function createMemoryStorage(): StorageLike {
-  const map = new Map<string, string>();
+function makeMemoryStorage() {
+  const data = new Map<string, string>();
   return {
-    getItem: (key) => (map.has(key) ? map.get(key)! : null),
-    setItem: (key, value) => {
-      map.set(key, value);
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      data.set(k, v);
     },
-    removeItem: (key) => {
-      map.delete(key);
+    removeItem: (k: string) => {
+      data.delete(k);
     },
   };
 }
 
-test('registerOperator validates input and persists new operator session', () => {
-  const storage = createMemoryStorage();
+test('auto loginOrRegister validates length, creates account, and rejects wrong password', () => {
+  const storage = makeMemoryStorage();
 
-  const shortUser = registerOperator('ab', '1234', storage);
-  assert.equal(shortUser.ok, false);
+  const shortRes = loginOrRegister('ab', '123', storage);
+  assert.equal(shortRes.ok, false);
 
-  const shortPass = registerOperator('ajan01', '12', storage);
-  assert.equal(shortPass.ok, false);
-
-  const created = registerOperator('ajan_132', 'gizli123', storage);
+  const created = loginOrRegister('analist01', 'siber123', storage);
   assert.equal(created.ok, true);
-  assert.equal(created.profile?.username, 'ajan_132');
+  assert.equal(created.player?.username, 'analist01');
+  assert.equal(created.player?.rank, 'Stajyer Analist');
+  assert.equal(created.player?.unlockedOrder, 1);
 
-  const duplicate = registerOperator('ajan_132', 'baska123', storage);
-  assert.equal(duplicate.ok, false);
+  const wrongPw = loginOrRegister('analist01', 'yanlis', storage);
+  assert.equal(wrongPw.ok, false);
 
-  const restored = restoreActiveSession(storage);
-  assert.equal(restored?.username, 'ajan_132');
+  const okLogin = loginOrRegister('analist01', 'siber123', storage);
+  assert.equal(okLogin.ok, true);
+  assert.equal(okLogin.player?.playerId, created.player?.playerId);
 });
 
-test('loginOperator verifies password and handles logout cleanly', () => {
-  const storage = createMemoryStorage();
-  registerOperator('efe_soc', 'parola132', storage);
-  logoutOperator(storage);
-  assert.equal(restoreActiveSession(storage), null);
+test('progress, rank promotion, inventory, achievements, command count, and settings persist', () => {
+  const storage = makeMemoryStorage();
+  const { player } = loginOrRegister('cyber_pro', 'pass999', storage);
+  assert.ok(player);
 
-  const wrong = loginOperator('efe_soc', 'yanlis', storage);
-  assert.equal(wrong.ok, false);
+  const afterCmd = incrementCommandCount(player.playerId, storage);
+  assert.equal(afterCmd?.commandLogCount, 1);
 
-  const empty = loginOperator('', '', storage);
-  assert.equal(empty.ok, false);
+  const m01Res = saveMissionProgress(player.playerId, 'M01', 100, 125, storage);
+  assert.equal(m01Res.alreadyCompleted, false);
+  assert.equal(m01Res.leveledUp, false);
+  assert.ok(m01Res.unlockedAchievements.some((a) => a.name === 'İlk Operasyon'));
+  assert.equal(m01Res.player?.unlockedOrder, 2);
+  assert.ok(m01Res.player?.inventory.includes('SOC Erişim Kartı'));
 
-  const ok = loginOperator('efe_soc', 'parola132', storage);
-  assert.equal(ok.ok, true);
-  assert.equal(ok.profile?.username, 'efe_soc');
-});
+  // Completing M02 (+150 XP -> total 250 XP) should promote to level 2 (Junior SOC Analisti)
+  const m02Res = saveMissionProgress(player.playerId, 'M02', 150, 150, storage);
+  assert.equal(m02Res.leveledUp, true);
+  assert.equal(m02Res.player?.level, 2);
+  assert.equal(m02Res.player?.rank, 'Junior SOC Analisti');
+  assert.ok(m02Res.unlockedAchievements.some((a) => a.name === 'Gizli Dosya Avcısı'));
 
-test('loginDemoOperator and resetOperatorProgress work deterministically', () => {
-  const storage = createMemoryStorage();
-  const demo = loginDemoOperator(storage);
-  assert.equal(demo.username, 'operator132');
-  assert.ok(demo.xp > 0);
-  assert.ok(Object.keys(demo.completedMissions).length >= 2);
-
-  const reset = resetOperatorProgress(demo, storage);
-  assert.equal(reset.xp, 0);
-  assert.equal(Object.keys(reset.completedMissions).length, 0);
-  assert.equal(reset.activeMissionId, 1);
+  // Audio settings persist
+  const savedSettings = savePlayerSettings(
+    player.playerId,
+    { soundEnabled: false, trackIndex: 2 },
+    storage
+  );
+  assert.equal(savedSettings?.settings.soundEnabled, false);
+  assert.equal(savedSettings?.settings.trackIndex, 2);
 });
